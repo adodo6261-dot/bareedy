@@ -1,0 +1,19 @@
+{
+  "name": "bareedy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Bareedy - chat by email",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "demo": "node build-demo.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "nodemailer": "^7.0.5"
+  }
+}
