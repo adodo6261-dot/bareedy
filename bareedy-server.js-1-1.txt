@@ -1,0 +1,896 @@
+/* ============================================================
+   SooLy — تطبيق رسايل بالإيميل (اسم المشروع الداخلي: bareedy)
+   سيرفر Node + Express + SQLite (مدمج في Node، من غير أي مكتبة قاعدة بيانات)
+   كل حاجة في ملف واحد: السيرفر + واجهة الموبايل (RTL، غامق، وردي)
+   ============================================================ */
+
+import express from 'express';
+import { DatabaseSync } from 'node:sqlite';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import nodemailer from 'nodemailer';
+
+/* واجهة المستخدم بتتحقن هنا وقت البناء (bundle.mjs) */
+const CLIENT_HTML = "<!doctype html>\n<html lang=\"ar\" dir=\"rtl\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n<meta name=\"theme-color\" content=\"#0a0709\">\n<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\n<meta name=\"apple-mobile-web-app-title\" content=\"SooLy\">\n<title>SooLy</title>\n<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">\n<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>\n<link href=\"https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Aref+Ruqaa:wght@400;700&display=swap\" rel=\"stylesheet\">\n<style>\n:root{\n  --bg:#0a0709; --panel:#161014; --panel-2:#1e161b; --line:#2b2026;\n  --text:#f7eef3; --muted:#a5909b; --rose:#e75480; --rose-2:#f7a8bf; --rose-3:#b8355e;\n  --dim:rgba(231,84,128,.14); --ok:#3ecf8e; --warn:#e6a63c;\n}\n*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}\nhtml,body{margin:0;padding:0;min-height:100%}\nbody{\n  background:radial-gradient(120% 70% at 100% -10%,#26111b 0%,#120c10 42%,#080607 100%);\n  background-attachment:fixed;\n  color:var(--text);\n  font-family:'Cairo',system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;\n  font-size:15px;-webkit-font-smoothing:antialiased;\n}\nbutton{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}\nsvg{stroke:currentColor}\ninput,textarea{font:inherit;color:inherit}\n.app{max-width:520px;margin:0 auto;min-height:100dvh;position:relative;display:flex;flex-direction:column}\nh1,h2,h3,p{margin:0}\n.muted{color:var(--muted)}\n\n/* ---------- دخول / تسجيل ---------- */\n.auth{min-height:100dvh;display:flex;flex-direction:column;justify-content:center;gap:20px;padding:34px 20px 42px}\n.auth .mark,.auth .hero{align-self:center;text-align:center}\n.auth .sub{text-align:center}\n.mark{width:74px;height:74px;border-radius:24px;display:grid;place-items:center;\n  background:linear-gradient(145deg,var(--rose-2),var(--rose-3));box-shadow:0 20px 44px -18px rgba(231,84,128,.85)}\n.mark svg{width:34px;height:34px;stroke:#2a0d18}\n.auth h1{font-size:27px;font-weight:800}\n.auth h1.wordmark{font-family:'Aref Ruqaa','Amiri',serif;font-size:52px;font-weight:700;line-height:1.2;\n  background:linear-gradient(180deg,#ffffff 0%,#ffe3ec 42%,#e75480 100%);\n  -webkit-background-clip:text;background-clip:text;color:transparent;\n  filter:drop-shadow(0 12px 26px rgba(231,84,128,.28))}\n.brand h1.wordmark-sm{font-family:'Aref Ruqaa','Amiri',serif;font-size:19px;font-weight:700;color:var(--text);line-height:1.4}\n.auth .sub{color:var(--muted);font-size:13.5px;line-height:1.75;margin-top:6px}\n.card{background:linear-gradient(180deg,rgba(32,23,29,.92),rgba(20,15,19,.92));border:1px solid var(--line);border-radius:24px;padding:16px}\n.seg{display:flex;background:#120d10;border:1px solid var(--line);border-radius:14px;padding:4px;margin-bottom:16px}\n.seg button{flex:1;padding:9px 0;border-radius:11px;color:var(--muted);font-weight:700;font-size:13.5px}\n.seg button.on{background:var(--dim);color:var(--rose-2)}\n.field{margin-bottom:12px}\n.field label{display:block;font-size:12.5px;color:var(--muted);margin-bottom:6px;font-weight:600}\n.input{width:100%;padding:13px 14px;border-radius:14px;border:1px solid var(--line);background:#0f0b0e;outline:none;transition:.15s}\n.input::placeholder{color:#6d5a63}\n.input:focus{border-color:rgba(231,84,128,.55);box-shadow:0 0 0 3px rgba(231,84,128,.12)}\n.btn{width:100%;padding:14px;border-radius:15px;font-weight:800;font-size:15px;\n  background:linear-gradient(140deg,var(--rose),var(--rose-3));color:#fff;\n  box-shadow:0 16px 32px -16px rgba(231,84,128,.9);transition:.15s}\n.btn:active{transform:scale(.99)}\n.btn:disabled{opacity:.55}\n.btn.ghost{background:#171115;border:1px solid var(--line);box-shadow:none;color:var(--text)}\n.gbtn{width:100%;padding:13px;border-radius:15px;background:#fff;color:#202124;font-weight:800;font-size:14.5px;\n  display:flex;align-items:center;justify-content:center;gap:10px;box-shadow:0 14px 30px -20px #000}\n.gbtn svg{width:18px;height:18px;flex:none;stroke:none}\n.orline{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:11.5px;margin:14px 0 12px}\n.orline::before,.orline::after{content:'';flex:1;height:1px;background:var(--line)}\n.relink{display:flex;align-items:center;gap:8px;width:100%;text-align:right;margin:2px 0 10px;\n  background:rgba(230,166,60,.12);border:1px solid rgba(230,166,60,.35);color:#f0c27a;\n  border-radius:14px;padding:10px 12px;font-size:12.5px;font-weight:700;line-height:1.6}\n.relink svg{width:15px;height:15px;stroke:#f0c27a;flex:none}\n.err{color:#ff9db4;font-size:12.5px;margin-top:10px;min-height:16px}\n\n/* ---------- الشريط العلوي ---------- */\n.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px 12px;\n  position:sticky;top:0;z-index:6;background:rgba(10,7,9,.84);backdrop-filter:blur(16px);border-bottom:1px solid rgba(43,32,38,.7)}\n.brand{display:flex;align-items:center;gap:11px;min-width:0}\n.brand .dot{width:40px;height:40px;border-radius:14px;display:grid;place-items:center;flex:none;\n  background:linear-gradient(145deg,var(--rose-2),var(--rose-3));box-shadow:0 10px 22px -12px rgba(231,84,128,.9)}\n.brand .dot svg{width:19px;height:19px;stroke:#2a0d18}\n.brand h1{font-size:17px;font-weight:800}\n.brand p{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px}\n.iconbtn{width:42px;height:42px;border-radius:14px;display:grid;place-items:center;border:1px solid var(--line);background:#141014;overflow:hidden}\n.iconbtn .av{width:42px;height:42px;border-radius:14px;font-size:16px;box-shadow:none}\n\n/* ---------- قائمة المحادثات ---------- */\n.list{padding:6px 0 104px}\n.chat{display:flex;gap:12px;padding:13px 18px;align-items:center;width:100%;text-align:right}\n.chat:active{background:rgba(255,255,255,.035)}\n.chat + .chat{border-top:1px solid rgba(43,32,38,.5)}\n.av{width:50px;height:50px;border-radius:17px;flex:none;display:grid;place-items:center;font-weight:800;font-size:18px;color:#2a0d18;\n  background:linear-gradient(140deg,#f9c3d3,#e75480);box-shadow:0 8px 18px -12px rgba(231,84,128,.9)}\n.av.sm{width:42px;height:42px;border-radius:14px;font-size:16px}\n.chat .body{flex:1;min-width:0}\n.chat .top{display:flex;justify-content:space-between;gap:8px;align-items:baseline}\n.chat .name{font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.chat .time{font-size:11px;color:var(--muted);flex:none}\n.chat .snip{color:var(--muted);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}\n.chat .badge{min-width:20px;height:20px;border-radius:10px;background:var(--rose);color:#fff;font-size:11px;font-weight:800;\n  display:grid;place-items:center;padding:0 6px;flex:none}\n.empty{padding:70px 34px;text-align:center;color:var(--muted);font-size:14px;line-height:1.8}\n.empty .big{width:66px;height:66px;border-radius:22px;margin:0 auto 16px;display:grid;place-items:center;background:#171115;border:1px solid var(--line)}\n.empty .big svg{width:28px;height:28px;stroke:var(--rose-2)}\n\n/* ---------- شاشة المحادثة ---------- */\n.thread{min-height:100dvh;display:flex;flex-direction:column}\n.thread-head{display:flex;align-items:center;gap:10px;padding:14px 14px 12px;position:sticky;top:0;z-index:6;\n  background:rgba(10,7,9,.86);backdrop-filter:blur(16px);border-bottom:1px solid rgba(43,32,38,.7)}\n.back{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;flex:none;border:1px solid var(--line);background:#141014}\n.back svg{width:19px;height:19px;stroke:var(--text)}\n.thread-head .who{flex:1;min-width:0}\n.thread-head .who b{display:block;font-size:15px;font-weight:700}\n.thread-head .who span{font-size:11.5px;color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}\n.msgs{flex:1;display:flex;flex-direction:column;gap:8px;padding:18px 14px 116px}\n.daysep{align-self:center;font-size:11px;color:var(--muted);background:#15100f;border:1px solid var(--line);padding:4px 12px;border-radius:20px;margin:8px 0}\n.msg{max-width:82%;padding:10px 13px;border-radius:18px;font-size:14.5px;line-height:1.7;white-space:pre-wrap;word-break:break-word;position:relative}\n.msg.them{align-self:flex-start;background:var(--panel-2);border:1px solid var(--line);border-bottom-right-radius:6px}\n.msg.me{align-self:flex-end;background:linear-gradient(140deg,#e75480,#a82f54);color:#fff;border-bottom-left-radius:6px;\n  box-shadow:0 12px 26px -16px rgba(231,84,128,.9)}\n.msg .meta{display:block;font-size:10.5px;opacity:.66;margin-top:4px;text-align:left;direction:ltr}\n.bcast{align-self:flex-end;max-width:82%;display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--rose-2);\n  background:var(--dim);border:1px solid rgba(231,84,128,.28);border-radius:11px;padding:5px 10px;margin-bottom:-2px}\n.bcast svg{width:13px;height:13px;stroke:var(--rose-2)}\n.subj{align-self:center;font-size:11.5px;color:var(--muted);background:#15100f;border:1px solid var(--line);\n  padding:5px 12px;border-radius:20px;margin:2px 0 6px;max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.composer{position:fixed;bottom:0;left:0;right:0;max-width:520px;margin:0 auto;display:flex;gap:8px;align-items:flex-end;\n  padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:rgba(12,8,11,.95);backdrop-filter:blur(18px);border-top:1px solid var(--line)}\n.composer textarea{flex:1;resize:none;height:44px;max-height:120px;padding:11px 15px;border-radius:22px;border:1px solid var(--line);\n  background:#100c0f;outline:none;line-height:1.4}\n.composer textarea:focus{border-color:rgba(231,84,128,.5)}\n.send{width:44px;height:44px;border-radius:50%;flex:none;display:grid;place-items:center;\n  background:linear-gradient(140deg,var(--rose),var(--rose-3));box-shadow:0 10px 24px -12px rgba(231,84,128,.95)}\n.send svg{width:20px;height:20px;stroke:#fff;transform:scaleX(-1)}\n.send:disabled{opacity:.5}\n\n/* ---------- شريط التبويب ---------- */\n.tabbar{position:fixed;bottom:0;left:0;right:0;max-width:520px;margin:0 auto;display:flex;justify-content:space-around;\n  padding:8px 10px calc(8px + env(safe-area-inset-bottom));background:rgba(12,8,11,.95);backdrop-filter:blur(18px);\n  border-top:1px solid var(--line);z-index:8}\n.tab{display:flex;flex-direction:column;align-items:center;gap:3px;color:var(--muted);font-size:11px;font-weight:700;\n  padding:5px 18px;border-radius:14px}\n.tab svg{width:22px;height:22px;stroke:currentColor}\n.tab.on{color:var(--rose-2);background:var(--dim)}\n.tab.on svg{stroke:var(--rose-2)}\n\n/* ---------- رسالة جديدة ---------- */\n.sheet{position:fixed;inset:0;max-width:520px;margin:0 auto;z-index:20;display:flex;flex-direction:column;\n  background:linear-gradient(180deg,#0e0a0d,#080607)}\n.sheet-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line)}\n.sheet-head b{font-size:16px;font-weight:800}\n.sheet-head .cancel{color:var(--muted);font-size:13.5px;font-weight:600}\n.sheet-head .go{color:var(--rose-2);font-size:14px;font-weight:800}\n.sheet-body{flex:1;overflow:auto;padding:16px 16px 28px;display:flex;flex-direction:column;gap:14px}\n.chips{display:flex;flex-wrap:wrap;gap:8px}\n.chip{display:flex;align-items:center;gap:7px;background:var(--dim);color:var(--rose-2);\n  border:1px solid rgba(231,84,128,.3);border-radius:12px;padding:6px 10px;font-size:12.5px;font-weight:600}\n.chip b{font-weight:700}\n.chip i{font-style:normal;opacity:.6;font-size:14px;line-height:1}\n.hint{font-size:12px;color:var(--muted);line-height:1.7;display:flex;gap:7px;align-items:flex-start;\n  background:#141014;border:1px solid var(--line);border-radius:14px;padding:10px 12px}\n.hint svg{width:15px;height:15px;stroke:var(--rose-2);flex:none;margin-top:2px}\n.quick{display:flex;gap:8px;overflow:auto;padding-bottom:2px}\n.quick button{flex:none;font-size:12.5px;padding:7px 12px;border-radius:20px;border:1px solid var(--line);background:#141014;color:var(--muted)}\n#toinput{text-align:left}\ntextarea.grow{width:100%;min-height:180px;resize:none;padding:14px;border-radius:16px;border:1px solid var(--line);background:#0f0b0e;outline:none;line-height:1.8}\n\n.peerpick{display:flex;align-items:center;gap:10px;background:#141014;border:1px solid var(--line);border-radius:16px;padding:10px 12px}\n.peerpick b{font-size:14px;display:block}\n.subjline{font-size:12.5px;color:var(--muted);background:#141014;border:1px solid var(--line);border-radius:12px;padding:9px 12px}\n.pickrow .tick{width:22px;height:22px;border-radius:50%;border:1.5px solid var(--line);flex:none;display:grid;place-items:center;font-size:13px;color:#fff}\n.pickrow.sel .tick{background:var(--rose);border-color:var(--rose)}\n.pickrow.sel .tick::after{content:'✓'}\n.selbar{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:var(--rose-2);background:var(--dim);border:1px solid rgba(231,84,128,.28);border-radius:12px;padding:8px 12px}\n.selbar button{color:var(--rose-2);font-size:12.5px;font-weight:700;text-decoration:underline}\n.linkbtn{color:var(--rose-2);font-size:13px;font-weight:700;align-self:flex-start;padding:2px 0}\n\n/* ---------- الحساب ---------- */\n.acct{padding:18px 18px 110px;display:flex;flex-direction:column;gap:14px}\n.panel{background:linear-gradient(180deg,rgba(30,22,27,.9),rgba(20,15,19,.9));border:1px solid var(--line);border-radius:20px;padding:16px}\n.panel h3{font-size:13px;color:var(--muted);font-weight:700;margin-bottom:10px}\n.row{display:flex;justify-content:space-between;gap:10px;font-size:13.5px;padding:7px 0}\n.row b{font-weight:700}\n.pill{font-size:11.5px;font-weight:700;padding:3px 9px;border-radius:20px}\n.pill.ok{background:rgba(62,207,142,.14);color:var(--ok)}\n.pill.off{background:rgba(230,166,60,.14);color:var(--warn)}\n.bar{height:6px;border-radius:6px;background:#221820;overflow:hidden;margin-top:10px}\n.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--rose),var(--rose-2))}\n\n/* ---------- توست ---------- */\n.toast{position:fixed;left:50%;bottom:96px;transform:translate(-50%,16px);opacity:0;pointer-events:none;\n  background:#241a20;border:1px solid var(--line);color:var(--text);padding:11px 18px;border-radius:14px;\n  font-size:13.5px;max-width:88vw;text-align:center;transition:.25s;z-index:60;box-shadow:0 18px 40px -20px #000}\n.toast.show{opacity:1;transform:translate(-50%,0)}\n.spin{width:18px;height:18px;border-radius:50%;border:2px solid rgba(255,255,255,.3);border-top-color:#fff;\n  animation:sp .7s linear infinite;display:inline-block;vertical-align:-3px}\n@keyframes sp{to{transform:rotate(360deg)}}\n</style>\n</head>\n<body>\n<div class=\"app\" id=\"app\"></div>\n<div class=\"toast\" id=\"toast\"></div>\n<script>\n(function () {\n  'use strict';\n\n  var ICON = {\n    mail: '<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"2.5\" y=\"4.5\" width=\"19\" height=\"15\" rx=\"3\"/><path d=\"M3.5 7.5 12 13l8.5-5.5\"/></svg>',\n    back: '<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M9 6l6 6-6 6\"/></svg>',\n    send: '<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 12l16-8-6 16-2.6-6.4L4 12z\"/></svg>',\n    chats: '<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M21 11.5a8.4 8.4 0 0 1-9 8.4 9.5 9.5 0 0 1-3.8-.8L3 21l1.9-4.6A8.4 8.4 0 0 1 12 3.1a8.4 8.4 0 0 1 9 8.4z\"/></svg>',\n    pen: '<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 20h9\"/><path d=\"M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z\"/></svg>',\n    user: '<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"8\" r=\"3.6\"/><path d=\"M4.5 20a7.5 7.5 0 0 1 15 0\"/></svg>',\n    group: '<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"9\" cy=\"8\" r=\"3.2\"/><path d=\"M2.8 19a6.2 6.2 0 0 1 12.4 0\"/><path d=\"M16 5.2a3.2 3.2 0 0 1 0 6.1\"/><path d=\"M17.6 13.4A5.6 5.6 0 0 1 21.4 19\"/></svg>',\n    info: '<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 11v5.5\"/><path d=\"M12 7.6v.1\"/></svg>',\n    g: '<svg viewBox=\"0 0 48 48\" aria-hidden=\"true\"><path fill=\"#EA4335\" d=\"M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z\"/><path fill=\"#4285F4\" d=\"M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z\"/><path fill=\"#FBBC05\" d=\"M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z\"/><path fill=\"#34A853\" d=\"M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z\"/></svg>'\n  };\n\n  var S = {\n    me: null, mail: null, chats: [], conv: null,\n    screen: 'boot', authMode: 'login', adding: false,\n    composeMode: 'new', replyTargets: [], replyBody: '', picked: [],\n    to: [], subject: '', body: '', busy: false\n  };\n\n  /* ---------- الحسابات المحفوظة على الجهاز ---------- */\n  var SESS_KEY = 'bareedy_accounts';\n  function getAccounts() {\n    try { return JSON.parse(localStorage.getItem(SESS_KEY) || '[]') || []; } catch (e) { return []; }\n  }\n  function saveAccounts(a) {\n    try { localStorage.setItem(SESS_KEY, JSON.stringify(a)); } catch (e) { }\n  }\n  function activeAccount() {\n    var a = getAccounts();\n    for (var i = 0; i < a.length; i++) if (a[i].active) return a[i];\n    return a[0] || null;\n  }\n  function addAccount(user, token) {\n    var a = getAccounts().filter(function (x) { return x.email !== user.email; });\n    a.forEach(function (x) { x.active = false; });\n    a.unshift({ email: user.email, name: user.name, token: token, active: true });\n    saveAccounts(a);\n  }\n  function setActive(email) {\n    var a = getAccounts();\n    a.forEach(function (x) { x.active = x.email === email; });\n    saveAccounts(a);\n  }\n  function dropAccount(email) {\n    var a = getAccounts().filter(function (x) { return x.email !== email; });\n    var hasActive = a.some(function (x) { return x.active; });\n    if (a.length && !hasActive) a[0].active = true;\n    saveAccounts(a);\n  }\n\n  var app = document.getElementById('app');\n\n  function esc(s) {\n    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')\n      .replace(/>/g, '&gt;').replace(/\"/g, '&quot;').replace(/'/g, '&#39;');\n  }\n  function initials(t) {\n    var v = String(t || '?').trim();\n    return esc(v.slice(0, 1).toUpperCase());\n  }\n  function fmtTime(iso) {\n    try {\n      var d = new Date(iso), n = new Date();\n      var same = d.toDateString() === n.toDateString();\n      if (same) return new Intl.DateTimeFormat('ar-EG-u-nu-latn', { hour: '2-digit', minute: '2-digit' }).format(d);\n      var y = d.getFullYear() === n.getFullYear();\n      return new Intl.DateTimeFormat('ar-EG-u-nu-latn', y ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: '2-digit' }).format(d);\n    } catch (e) { return ''; }\n  }\n  function toast(msg) {\n    var t = document.getElementById('toast');\n    t.textContent = msg; t.classList.add('show');\n    clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove('show'); }, 2800);\n  }\n  function isEmail(e) { return /^[^\\s@]+@[^\\s@]+\\.[a-z]{2,}$/i.test(String(e || '').trim()); }\n  function replySubject(s) {\n    var base = String(s || '').replace(/^(\\s*(re|رد|رد:)\\s*:?\\s*)+/i, '').trim();\n    return base ? 'Re: ' + base : '';\n  }\n\n  /* ---------- الاتصال بالسيرفر ---------- */\n  var realApi = function (path, method, body) {\n    var acc = activeAccount();\n    var headers = { 'Content-Type': 'application/json' };\n    if (acc && acc.token) headers['x-session'] = acc.token;\n    return fetch(path, {\n      method: method || 'GET',\n      headers: headers,\n      credentials: 'same-origin',\n      body: body ? JSON.stringify(body) : undefined\n    }).then(function (r) {\n      return r.json().catch(function () { return {}; }).then(function (j) {\n        if (!r.ok) { var err = new Error(j.error || 'حصلت مشكلة'); err.status = r.status; throw err; }\n        return j;\n      });\n    });\n  };\n  var api = window.__MOCK_API || realApi;\n\n  /* ---------- الرسم ---------- */\n  function avatar(name, cls) {\n    return '<span class=\"av ' + (cls || '') + '\">' + initials(name) + '</span>';\n  }\n\n  function tabbar(active) {\n    var items = [\n      { id: 'chats', label: 'المحادثات', icon: ICON.chats },\n      { id: 'compose', label: 'رسالة جديدة', icon: ICON.pen },\n      { id: 'account', label: 'حسابي', icon: ICON.user }\n    ];\n    return '<nav class=\"tabbar\">' + items.map(function (it) {\n      return '<button class=\"tab ' + (active === it.id ? 'on' : '') + '\" data-act=\"tab\" data-tab=\"' + it.id + '\">' +\n        it.icon + '<span>' + it.label + '</span></button>';\n    }).join('') + '</nav>';\n  }\n\n  function viewAuth() {\n    var isLogin = S.authMode === 'login';\n    var adding = S.adding;\n    return '<div class=\"auth\">' +\n      (adding ? '<button class=\"back\" style=\"align-self:flex-start\" data-act=\"canceladd\">' + ICON.back + '</button>' : '') +\n      '<div class=\"mark\">' + ICON.mail + '</div>' +\n      '<div class=\"hero\"><h1' + (adding ? '' : ' class=\"wordmark\"') + '>' + (adding ? 'حساب تاني' : 'SooLy') + '</h1><p class=\"sub\">' +\n        (adding ? 'سجل بإيميل تاني وهيبقى جنب حسابك الأول، وتقدر تتنقل بينهم في أي وقت.' : 'رسايل بتروح على إيميلات أصحابك فعلاً.<br>كل واحد بيوصله شات لوحده.') +\n      '</p></div>' +\n      '<div class=\"card\">' +\n        '<button class=\"gbtn\" data-act=\"google\">' + ICON.g + '<span>المتابعة بحساب جوجل</span></button>' +\n        '<div class=\"orline\"><span>أو بالإيميل</span></div>' +\n        '<div class=\"seg\">' +\n          '<button class=\"' + (isLogin ? 'on' : '') + '\" data-act=\"authmode\" data-mode=\"login\">دخول</button>' +\n          '<button class=\"' + (!isLogin ? 'on' : '') + '\" data-act=\"authmode\" data-mode=\"signup\">حساب جديد</button>' +\n        '</div>' +\n        '<form data-act=\"authsubmit\">' +\n          (!isLogin ? '<div class=\"field\"><label>اسمك</label><input class=\"input\" name=\"name\" placeholder=\"مثلاً سليم\" autocomplete=\"name\"></div>' : '') +\n          '<div class=\"field\"><label>الإيميل</label><input class=\"input\" name=\"email\" type=\"email\" inputmode=\"email\" placeholder=\"you@gmail.com\" autocomplete=\"email\" dir=\"ltr\"></div>' +\n          '<div class=\"field\"><label>الباسورد</label><input class=\"input\" name=\"password\" type=\"password\" placeholder=\"٦ حروف على الأقل\" autocomplete=\"current-password\"></div>' +\n          '<button class=\"btn\" type=\"submit\" ' + (S.busy ? 'disabled' : '') + '>' + (S.busy ? '<span class=\"spin\"></span>' : (isLogin ? 'دخول' : 'اعمل الحساب')) + '</button>' +\n          '<div class=\"err\" id=\"autherr\"></div>' +\n        '</form>' +\n      '</div>' +\n      '<p class=\"sub muted\" style=\"text-align:center;font-size:12px\">مفيش تأكيد إيميل ومفيش تعقيد. سجّل وابعت.</p>' +\n    '</div>';\n  }\n\n  function chatRow(c) {\n    var mine = c.last_sender === S.me.email;\n    var snip = (mine ? 'أنت: ' : '') + String(c.last_body || '').replace(/\\s+/g, ' ');\n    return '<button class=\"chat\" data-act=\"open\" data-id=\"' + c.id + '\">' +\n      avatar(c.peer_name || c.peer_email) +\n      '<div class=\"body\">' +\n        '<div class=\"top\"><span class=\"name\">' + esc(c.peer_name || c.peer_email) + '</span>' +\n        '<span class=\"time\">' + fmtTime(c.last_at) + '</span></div>' +\n        '<div class=\"top\"><span class=\"snip\">' + esc(snip) + '</span>' +\n        (c.unread > 0 ? '<span class=\"badge\">' + c.unread + '</span>' : '') + '</div>' +\n      '</div></button>';\n  }\n\n  function relinkBanner() {\n    var m = S.mail || {};\n    var g = m.google || {};\n    if (!g.available) return '';\n    if (g.linked && !g.dead) return '';\n    if (!g.linked && m.configured) return '';\n    return '<button class=\"relink\" data-act=\"google\">' + ICON.info + '<span>' +\n      (g.dead ? 'حساب جوجل محتاج ربط تاني، الإيميلات مش بتطلع' : 'اربط حساب جوجل عشان الإيميلات تطلع') +\n      '</span></button>';\n  }\n\n  function viewChats() {\n    var list = S.chats.length\n      ? S.chats.map(chatRow).join('')\n      : '<div class=\"empty\"><div class=\"big\">' + ICON.mail + '</div>لسه مفيش محادثات.<br>اضغط «رسالة جديدة» وابعت لأول واحد.</div>';\n    return '<header class=\"topbar\">' +\n        '<div class=\"brand\"><span class=\"dot\">' + ICON.mail + '</span>' +\n        '<div><h1 class=\"wordmark-sm\">SooLy</h1><p>' + esc(S.me.email) + '</p></div></div>' +\n        '<button class=\"iconbtn\" data-act=\"tab\" data-tab=\"account\">' + avatar(S.me.name, 'sm') + '</button>' +\n      '</header>' +\n      '<div class=\"list\">' + relinkBanner() + list + '</div>' + tabbar('chats');\n  }\n\n  function viewThread() {\n    var c = S.conv;\n    if (!c) return '';\n    var html = '';\n    var lastDay = '';\n    c.messages.forEach(function (m) {\n      var day = '';\n      try { day = new Date(m.created_at).toDateString(); } catch (e) { }\n      if (day && day !== lastDay) {\n        lastDay = day;\n        var lbl;\n        try {\n          var d = new Date(m.created_at), n = new Date();\n          lbl = d.toDateString() === n.toDateString() ? 'النهاردة'\n            : new Intl.DateTimeFormat('ar-EG-u-nu-latn', { weekday: 'long', day: 'numeric', month: 'short' }).format(d);\n        } catch (e) { lbl = ''; }\n        html += '<div class=\"daysep\">' + esc(lbl) + '</div>';\n        if (m.subject) html += '<div class=\"subj\">الموضوع: ' + esc(m.subject) + '</div>';\n      }\n      if (m.batch_count > 1) {\n        html += '<div class=\"bcast\">' + ICON.group + '<span>رسالة جماعية — اتبعتت لـ ' + m.batch_count + ' أشخاص، كل واحد في شات لوحده</span></div>';\n      }\n      html += '<div class=\"msg ' + (m.mine ? 'me' : 'them') + '\">' + esc(m.body) +\n        '<span class=\"meta\">' + fmtTime(m.created_at) + '</span></div>';\n    });\n    return '<div class=\"thread\">' +\n      '<div class=\"thread-head\">' +\n        '<button class=\"back\" data-act=\"tab\" data-tab=\"chats\">' + ICON.back + '</button>' +\n        '<div class=\"who\"><b>' + esc(c.peer_name) + '</b><span dir=\"ltr\">' + esc(c.peer_email) + '</span></div>' +\n      '</div>' +\n      '<div class=\"msgs\" id=\"msgs\">' + html + '</div>' +\n      '<div class=\"composer\">' +\n        '<textarea id=\"reply\" rows=\"1\" placeholder=\"اكتب رسالة…\"></textarea>' +\n        '<button class=\"send\" data-act=\"reply\" ' + (S.busy ? 'disabled' : '') + '>' + ICON.send + '</button>' +\n      '</div>' +\n    '</div>';\n  }\n\n  function viewCompose() {\n    if (S.composeMode === 'reply' && S.replyTargets.length) return viewComposeReply();\n    if (S.composeMode === 'pick') return viewPickChat();\n    return viewNewMessage();\n  }\n\n  function viewNewMessage() {\n    var chips = S.to.map(function (e, i) {\n      return '<span class=\"chip\"><b dir=\"ltr\">' + esc(e) + '</b><i data-act=\"delto\" data-i=\"' + i + '\">×</i></span>';\n    }).join('');\n    var quick = S.chats.slice(0, 8).filter(function (c) { return S.to.indexOf(c.peer_email) < 0; })\n      .map(function (c) {\n        return '<button data-act=\"addto\" data-email=\"' + esc(c.peer_email) + '\">+ ' + esc(c.peer_name) + '</button>';\n      }).join('');\n    return '<div class=\"sheet\">' +\n      '<div class=\"sheet-head\">' +\n        '<button class=\"cancel\" data-act=\"tab\" data-tab=\"chats\">إلغاء</button>' +\n        '<b>رسالة جديدة</b>' +\n        '<button class=\"go\" data-act=\"send\">إرسال</button>' +\n      '</div>' +\n      '<div class=\"sheet-body\">' +\n        '<div class=\"seg\" style=\"margin-bottom:0\">' +\n          '<button class=\"on\">رسالة جديدة</button>' +\n          '<button data-act=\"composemode\" data-mode=\"pick\">رد على محادثة</button>' +\n        '</div>' +\n        '<div class=\"field\" style=\"margin:0\">' +\n          '<label>المستقبلين — إيميل أو أكتر (Enter بعد كل إيميل)</label>' +\n          '<input class=\"input\" id=\"toinput\" placeholder=\"name@example.com\" inputmode=\"email\" dir=\"ltr\" autocomplete=\"off\">' +\n          (chips ? '<div class=\"chips\" style=\"margin-top:10px\">' + chips + '</div>' : '') +\n        '</div>' +\n        (quick ? '<div class=\"quick\">' + quick + '</div>' : '') +\n        '<div class=\"field\" style=\"margin:0\">' +\n          '<label>الموضوع (اختياري)</label>' +\n          '<input class=\"input\" id=\"subject\" placeholder=\"مثلاً: ملخص درس النهاردة\" value=\"' + esc(S.subject) + '\">' +\n        '</div>' +\n        '<textarea class=\"grow\" id=\"body\" placeholder=\"اكتب رسالتك هنا…\">' + esc(S.body) + '</textarea>' +\n        '<div class=\"hint\">' + ICON.info + '<span>لو كتبت أكتر من إيميل: كل واحد هيوصله شات لوحده، وهتشوف في قايمة محادثاتك شات منفصل مع كل واحد — كأنك بعت لكل واحد رسالة لوحده.</span></div>' +\n        '<div class=\"hint\">' + ICON.info + '<span>الرسالة بتتبعت كمان على إيميله الحقيقي من حسابك، ومحدش بيشوف إيميلات التانيين (مفيش CC).</span></div>' +\n        '<button class=\"btn\" data-act=\"send\">إرسال الرسالة</button>' +\n      '</div>' +\n    '</div>';\n  }\n\n  function pickedChats() {\n    return S.chats.filter(function (c) { return S.picked.indexOf(c.id) >= 0; });\n  }\n\n  function pickRows(q) {\n    q = String(q || '').trim().toLowerCase();\n    var list = S.chats.filter(function (c) {\n      if (!q) return true;\n      return (c.peer_name || '').toLowerCase().indexOf(q) >= 0 ||\n        (c.peer_email || '').toLowerCase().indexOf(q) >= 0 ||\n        (c.last_body || '').toLowerCase().indexOf(q) >= 0;\n    });\n    if (!list.length) return '<div class=\"empty\" style=\"padding:34px 18px\">مفيش محادثة بالاسم ده</div>';\n    return list.map(function (c) {\n      var on = S.picked.indexOf(c.id) >= 0;\n      return '<button class=\"chat pickrow ' + (on ? 'sel' : '') + '\" data-act=\"toggle\" data-id=\"' + c.id + '\">' +\n        avatar(c.peer_name || c.peer_email) +\n        '<div class=\"body\">' +\n          '<div class=\"top\"><span class=\"name\">' + esc(c.peer_name || c.peer_email) + '</span>' +\n          '<span class=\"time\">' + fmtTime(c.last_at) + '</span></div>' +\n          '<div class=\"top\"><span class=\"snip\">' + esc(String(c.last_body || '').replace(/\\s+/g, ' ')) + '</span></div>' +\n        '</div>' +\n        '<span class=\"tick\"></span>' +\n      '</button>';\n    }).join('');\n  }\n\n  function viewPickChat() {\n    var n = S.picked.length;\n    return '<div class=\"sheet\">' +\n      '<div class=\"sheet-head\">' +\n        '<button class=\"cancel\" data-act=\"tab\" data-tab=\"chats\">إلغاء</button>' +\n        '<b>رد على محادثة</b>' +\n        (n ? '<button class=\"go\" data-act=\"picked\">متابعة (' + n + ')</button>' : '<span style=\"width:42px\"></span>') +\n      '</div>' +\n      '<div class=\"sheet-body\">' +\n        '<div class=\"seg\" style=\"margin-bottom:0\">' +\n          '<button data-act=\"composemode\" data-mode=\"new\">رسالة جديدة</button>' +\n          '<button class=\"on\">رد على محادثة</button>' +\n        '</div>' +\n        '<input class=\"input\" id=\"picksearch\" placeholder=\"دوّر بالاسم أو الإيميل\" autocomplete=\"off\">' +\n        (n ? '<div class=\"selbar\"><span>مختار ' + n + (n === 1 ? ' محادثة' : ' محادثات') + '</span><button data-act=\"clearPick\">مسح التحديد</button></div>' : '') +\n        '<div id=\"picklist\">' + pickRows('') + '</div>' +\n      '</div>' +\n    '</div>';\n  }\n\n  function viewComposeReply() {\n    var list = S.replyTargets;\n    var single = list.length === 1 ? list[0] : null;\n    var subj = single ? replySubject(single.thread_subject || single.last_subject || '') : '';\n    var head = single ? 'رد على محادثة' : 'رد على ' + list.length + ' محادثات';\n    var who = single\n      ? '<div class=\"peerpick\">' + avatar(single.peer_name || single.peer_email, 'sm') +\n          '<div style=\"flex:1;min-width:0;text-align:right\"><b>' + esc(single.peer_name || single.peer_email) + '</b>' +\n          '<span dir=\"ltr\" style=\"display:block;font-size:11.5px;color:var(--muted)\">' + esc(single.peer_email) + '</span></div>' +\n          '<button class=\"pill\" style=\"background:var(--dim);color:var(--rose-2)\" data-act=\"composemode\" data-mode=\"pick\">تغيير</button>' +\n        '</div>'\n      : '<div class=\"chips\">' + list.map(function (c) {\n          return '<span class=\"chip\"><b>' + esc(c.peer_name || c.peer_email) + '</b>' +\n            '<i data-act=\"unpick\" data-id=\"' + c.id + '\">×</i></span>';\n        }).join('') + '</div>' +\n        '<button class=\"linkbtn\" data-act=\"composemode\" data-mode=\"pick\">+ زوّد محادثة</button>';\n    return '<div class=\"sheet\">' +\n      '<div class=\"sheet-head\">' +\n        '<button class=\"cancel\" data-act=\"tab\" data-tab=\"chats\">إلغاء</button>' +\n        '<b>' + head + '</b>' +\n        '<button class=\"go\" data-act=\"sendreply\">إرسال</button>' +\n      '</div>' +\n      '<div class=\"sheet-body\">' +\n        who +\n        (subj ? '<div class=\"subjline\">الموضوع: ' + esc(subj) + '</div>' : '') +\n        '<textarea class=\"grow\" id=\"rbody\" placeholder=\"اكتب ردك هنا…\">' + esc(S.replyBody) + '</textarea>' +\n        '<div class=\"hint\">' + ICON.info + '<span>' + (single\n          ? 'الرد بينزل جوه نفس المحادثة اللي عندك، وبيوصل على إيميله بنفس الموضوع (Re:) جوه نفس سلسلة الرسايل — مش شات جديد.'\n          : 'كل واحد هيوصله رد جوه محادثته هو، بنفس الموضوع (Re:) جوه نفس سلسلة الرسايل — ومحدش بيشوف التاني.') +\n        '</span></div>' +\n        '<button class=\"btn\" data-act=\"sendreply\">إرسال الرد</button>' +\n      '</div>' +\n    '</div>';\n  }\n\n  function viewAccount() {\n    var m = S.mail || {};\n    var g = m.google || {};\n    var pct = m.dayLimit ? Math.min(100, Math.round(((m.todaySent || 0) / m.dayLimit) * 100)) : 0;\n    var accounts = getAccounts();\n    var accRows = accounts.map(function (a) {\n      var on = a.email === S.me.email;\n      return '<div class=\"row\" style=\"align-items:center;gap:10px\">' +\n        avatar(a.name || a.email, 'sm') +\n        '<div style=\"flex:1;min-width:0;text-align:right\"><b style=\"display:block;font-size:13.5px\">' + esc(a.name || a.email) + '</b>' +\n        '<span class=\"muted\" style=\"font-size:11.5px;direction:ltr;display:block;text-align:right\">' + esc(a.email) + '</span></div>' +\n        (on\n          ? '<span class=\"pill ok\">الحالي</span>'\n          : '<button class=\"pill\" style=\"background:var(--dim);color:var(--rose-2)\" data-act=\"switch\" data-email=\"' + esc(a.email) + '\">تبديل</button>') +\n      '</div>';\n    }).join('');\n    return '<header class=\"topbar\">' +\n        '<div class=\"brand\"><span class=\"dot\">' + ICON.user + '</span><div><h1>حسابي</h1><p>إعدادات سريعة</p></div></div>' +\n      '</header>' +\n      '<div class=\"acct\">' +\n        '<div class=\"panel\">' +\n          '<h3>الحسابات على الجهاز</h3>' +\n          accRows +\n          '<button class=\"btn ghost\" style=\"margin-top:12px\" data-act=\"addaccount\">+ إضافة حساب تاني</button>' +\n        '</div>' +\n        '<div class=\"panel\">' +\n          '<h3>الإيميل الصادر</h3>' +\n          '<div class=\"row\"><span>الحالة</span>' +\n            (m.configured ? '<span class=\"pill ok\">شغال</span>' : '<span class=\"pill off\">مش متظبط</span>') + '</div>' +\n          '<div class=\"row\"><span>بيتبعت من</span><b dir=\"ltr\">' + esc(m.from || '—') + '</b></div>' +\n          '<div class=\"row\"><span>الطريقة</span><b>' + (m.mode === 'google' ? 'حساب جوجل' : m.mode === 'gmail' ? 'Gmail SMTP' : m.mode === 'brevo' ? 'Brevo' : 'لأ') + '</b></div>' +\n          '<div class=\"row\"><span>حساب جوجل</span>' + (g.dead ? '<span class=\"pill off\">محتاج ربط تاني</span>' : g.linked ? '<span class=\"pill ok\">مربوط</span>' : '<span class=\"pill off\">مش مربوط</span>') + '</div>' +\n          (!g.linked || g.dead ? '<button class=\"btn ghost\" style=\"margin-top:12px\" data-act=\"google\">' + (g.dead ? 'اربط حساب جوجل تاني' : 'اربط حساب جوجل') + '</button>' : '') +\n          (g.linked ? '<button class=\"btn ghost\" style=\"margin-top:12px\" data-act=\"googleunlink\">افصل حساب جوجل</button>' : '') +\n          '<div class=\"row\"><span>رسايل النهاردة</span><b><bdi dir=\"ltr\">' + (m.todaySent || 0) + ' / ' + (m.dayLimit || 0) + '</bdi></b></div>' +\n          '<div class=\"bar\"><i style=\"width:' + pct + '%\"></i></div>' +\n          '<div class=\"row\" style=\"margin-top:12px\"><span>نسخة احتياطية للبيانات</span>' +\n            (m.backup && m.backup.enabled ? '<span class=\"pill ok\">شغال</span>' : '<span class=\"pill off\">مش متظبط</span>') + '</div>' +\n          (m.configured ? '' : '<div class=\"hint\" style=\"margin-top:12px\">' + ICON.info + '<span>اربط حساب جوجل فوق، وبعدها الرسايل تتبعت من إيميلك مباشرة من غير أي باسورد.</span></div>') +\n        '</div>' +\n        '<button class=\"btn ghost\" data-act=\"logout\">تسجيل خروج من الحساب ده</button>' +\n      '</div>' + tabbar('account');\n  }\n\n  function render() {\n    if (!S.me || S.adding) { app.innerHTML = viewAuth(); return; }\n    if (S.screen === 'thread') app.innerHTML = viewThread();\n    else if (S.screen === 'compose') app.innerHTML = viewCompose();\n    else if (S.screen === 'account') app.innerHTML = viewAccount();\n    else app.innerHTML = viewChats();\n    var msgs = document.getElementById('msgs');\n    if (msgs) msgs.scrollTop = msgs.scrollHeight;\n  }\n\n  /* ---------- تحميل البيانات ---------- */\n  function loadMe() {\n    return api('/api/me').then(function (r) {\n      S.me = r.user; S.mail = r.mail || {};\n      S.adding = false;\n      S.screen = 'chats';\n      return loadChats();\n    }).catch(function (e) {\n      var acc = activeAccount();\n      if (e && e.status === 401 && acc) {\n        dropAccount(acc.email);\n        var next = activeAccount();\n        if (next) return loadMe();\n        S.me = null; S.screen = 'auth'; render();\n        return;\n      }\n      throw e;\n    });\n  }\n  function loadChats() {\n    return api('/api/chats').then(function (r) {\n      S.chats = r.chats || [];\n      render();\n    });\n  }\n  function openChat(id) {\n    return api('/api/chats/' + id).then(function (r) {\n      S.conv = r.chat; S.conv.messages = r.messages || [];\n      S.screen = 'thread'; render();\n    }).catch(function (e) { toast(e.message); });\n  }\n\n  /* ---------- الأحداث ---------- */\n  document.addEventListener('click', function (ev) {\n    var t = ev.target.closest('[data-act]');\n    if (!t) return;\n    var act = t.getAttribute('data-act');\n\n    if (act === 'google') {\n      if (window.__MOCK_API) { toast('ده عرض تجريبي، الدخول بجوجل بيشتغل في النسخة الشغالة'); return; }\n      location.href = '/auth/google';\n      return;\n    }\n    if (act === 'googleunlink') {\n      api('/api/google/unlink', 'POST').then(function () {\n        return loadMe();\n      }).then(function () {\n        S.screen = 'account'; render(); toast('فصلنا حساب جوجل');\n      }).catch(function (e) { toast(e.message); });\n      return;\n    }\n    if (act === 'authmode') {\n      S.authMode = t.getAttribute('data-mode'); render(); return;\n    }\n    if (act === 'tab') {\n      var tab = t.getAttribute('data-tab');\n      if (tab === 'compose') {\n        S.screen = 'compose'; S.composeMode = 'new'; S.replyTargets = []; S.picked = [];\n        S.to = []; S.subject = ''; S.body = ''; S.replyBody = '';\n        render(); return;\n      }\n      if (tab === 'account') { S.screen = 'account'; render(); return; }\n      S.screen = 'chats'; render(); loadChats(); return;\n    }\n    if (act === 'open') { openChat(t.getAttribute('data-id')); return; }\n    if (act === 'delto') {\n      var i = Number(t.getAttribute('data-i'));\n      S.to.splice(i, 1);\n      var bi = document.getElementById('body'), sj = document.getElementById('subject');\n      if (bi) S.body = bi.value; if (sj) S.subject = sj.value;\n      render(); return;\n    }\n    if (act === 'addto') {\n      var em = t.getAttribute('data-email');\n      var b2 = document.getElementById('body'), s2 = document.getElementById('subject');\n      if (b2) S.body = b2.value; if (s2) S.subject = s2.value;\n      if (S.to.indexOf(em) < 0) S.to.push(em);\n      render(); return;\n    }\n    if (act === 'composemode') {\n      var md = t.getAttribute('data-mode');\n      var bEl = document.getElementById('body'), sEl = document.getElementById('subject'), rEl = document.getElementById('rbody');\n      if (bEl) S.body = bEl.value;\n      if (sEl) S.subject = sEl.value;\n      if (rEl) S.replyBody = rEl.value;\n      S.composeMode = md;\n      if (md === 'new') { S.replyTargets = []; S.picked = []; }\n      if (md === 'pick') { S.picked = S.replyTargets.map(function (c) { return c.id; }); }\n      render(); return;\n    }\n    if (act === 'toggle') {\n      var tid = Number(t.getAttribute('data-id'));\n      var ix = S.picked.indexOf(tid);\n      if (ix >= 0) S.picked.splice(ix, 1); else S.picked.push(tid);\n      var q0 = document.getElementById('picksearch');\n      var keepQ = q0 ? q0.value : '';\n      render();\n      var q1 = document.getElementById('picksearch');\n      var list1 = document.getElementById('picklist');\n      if (q1) q1.value = keepQ;\n      if (list1) list1.innerHTML = pickRows(keepQ);\n      return;\n    }\n    if (act === 'clearPick') { S.picked = []; render(); return; }\n    if (act === 'picked') {\n      var rb0 = document.getElementById('rbody');\n      if (rb0) S.replyBody = rb0.value;\n      var sel = pickedChats();\n      if (!sel.length) return;\n      S.replyTargets = sel;\n      S.composeMode = 'reply';\n      if (!S.replyBody) S.replyBody = S.body || '';\n      render();\n      var rb1 = document.getElementById('rbody');\n      if (rb1) rb1.focus();\n      return;\n    }\n    if (act === 'unpick') {\n      var uid = Number(t.getAttribute('data-id'));\n      S.replyTargets = S.replyTargets.filter(function (c) { return c.id !== uid; });\n      if (!S.replyTargets.length) { S.composeMode = 'pick'; S.picked = []; }\n      render(); return;\n    }\n    if (act === 'sendreply') { doSendReply(); return; }\n    if (act === 'send') { doSend(); return; }\n    if (act === 'reply') { doReply(); return; }\n    if (act === 'switch') {\n      var em2 = t.getAttribute('data-email');\n      setActive(em2); S.conv = null; S.screen = 'chats';\n      loadMe().then(function () { toast('بقيت في حساب ' + S.me.name); }).catch(function (e) { toast(e.message); });\n      return;\n    }\n    if (act === 'addaccount') {\n      S.adding = true; S.authMode = 'login'; render(); return;\n    }\n    if (act === 'canceladd') {\n      S.adding = false; S.screen = 'account'; render(); return;\n    }\n    if (act === 'logout') {\n      var acc = activeAccount();\n      api('/api/logout', 'POST').catch(function () { }).then(function () {\n        if (acc) dropAccount(acc.email);\n        S.conv = null;\n        var next = activeAccount();\n        if (next) return loadMe().then(function () { toast('خرجت، وبقيت في حساب ' + S.me.name); });\n        S.me = null; S.chats = []; S.screen = 'auth'; render();\n      }); return;\n    }\n  });\n\n  document.addEventListener('submit', function (ev) {\n    var f = ev.target.closest('[data-act=\"authsubmit\"]');\n    if (!f) return;\n    ev.preventDefault();\n    var data = {\n      email: (f.email.value || '').trim(),\n      password: f.password.value || '',\n      name: f.name ? (f.name.value || '').trim() : ''\n    };\n    var errBox = document.getElementById('autherr');\n    S.busy = true; render();\n    var path = S.authMode === 'login' ? '/api/login' : '/api/signup';\n    api(path, 'POST', data).then(function (res) {\n      S.busy = false;\n      if (res && res.token) addAccount(res.user, res.token);\n      return loadMe().then(function () { toast('أهلاً ' + S.me.name + ' ❤'); });\n    }).catch(function (e) {\n      S.busy = false; render();\n      var eb = document.getElementById('autherr');\n      if (eb) eb.textContent = e.message;\n    });\n  });\n\n  document.addEventListener('input', function (ev) {\n    if (ev.target && ev.target.id === 'picksearch') {\n      var box = document.getElementById('picklist');\n      if (box) box.innerHTML = pickRows(ev.target.value);\n    }\n  });\n\n  document.addEventListener('keydown', function (ev) {\n    var ti = ev.target;\n    if (ti && ti.id === 'toinput' && (ev.key === 'Enter' || ev.key === ',' || ev.key === ' ')) {\n      ev.preventDefault();\n      var v = String(ti.value || '').trim().replace(/,$/, '');\n      if (!v) return;\n      v.split(/[,;]+/).forEach(function (x) {\n        x = x.trim().toLowerCase();\n        if (!x) return;\n        if (!isEmail(x)) { toast('إيميل غلط: ' + x); return; }\n        if (S.to.indexOf(x) < 0) S.to.push(x);\n      });\n      ti.value = '';\n      var b3 = document.getElementById('body'), s3 = document.getElementById('subject');\n      if (b3) S.body = b3.value; if (s3) S.subject = s3.value;\n      render();\n      var again = document.getElementById('toinput');\n      if (again) again.focus();\n    }\n  });\n\n  /* ---------- الإرسال ---------- */\n  function doSend() {\n    if (S.busy) return;\n    var bi = document.getElementById('body');\n    var sj = document.getElementById('subject');\n    var ti = document.getElementById('toinput');\n    if (bi) S.body = bi.value;\n    if (sj) S.subject = sj.value;\n    if (ti && ti.value.trim() && isEmail(ti.value.trim())) S.to.push(ti.value.trim().toLowerCase());\n    if (!S.to.length) { toast('اكتب إيميل المستقبل الأول'); return; }\n    if (!S.body.trim()) { toast('اكتب نص الرسالة'); return; }\n    S.busy = true;\n    var btn = document.querySelector('.sheet-body .btn');\n    if (btn) btn.innerHTML = '<span class=\"spin\"></span>';\n    api('/api/send', 'POST', { to: S.to, subject: S.subject, body: S.body }).then(function (r) {\n      S.busy = false;\n      S.to = []; S.subject = ''; S.body = ''; S.replyBody = '';\n      S.composeMode = 'new'; S.replyTargets = []; S.picked = [];\n      S.screen = 'chats';\n      var msg = 'اتبعتت لـ ' + r.sent + (r.sent > 1 ? ' أشخاص، كل واحد في شات لوحده' : ' شخص');\n      var relink = (r.failures || []).some(function (f) { return f.reason === 'google_relink'; });\n      if (relink) msg = 'الإيميل مش راح، حساب جوجل محتاج ربط تاني';\n      else if (r.mailMode === 'off') msg += ' (من غير إيميل، الإيميل مش متظبط)';\n      else if (r.emailed < r.sent) msg += '، الإيميل وصل لـ ' + r.emailed + ' بس';\n      return loadChats().then(function () {\n        if (relink) { S.screen = 'account'; render(); }\n        toast(msg);\n      });\n    }).catch(function (e) {\n      S.busy = false; toast(e.message); render();\n    });\n  }\n\n  function doSendReply() {\n    if (S.busy || !S.replyTargets.length) return;\n    var ta = document.getElementById('rbody');\n    var v = ta ? ta.value.trim() : String(S.replyBody || '').trim();\n    if (!v) { toast('اكتب الرد الأول'); return; }\n    var targets = S.replyTargets.slice();\n    S.busy = true;\n    var req;\n    if (targets.length === 1) {\n      req = api('/api/chats/' + targets[0].id + '/reply', 'POST', { body: v })\n        .then(function (x) { return { sent: 1, email_status: x && x.email_status }; });\n    } else {\n      req = api('/api/reply-many', 'POST', {\n        ids: targets.map(function (c) { return c.id; }), body: v,\n      });\n    }\n    req.then(function (r) {\n      S.busy = false;\n      S.composeMode = 'new'; S.replyTargets = []; S.picked = []; S.replyBody = ''; S.body = '';\n      if (targets.length === 1) {\n        return openChat(targets[0].id).then(function () {\n          toast(r && r.email_status === 'google_relink'\n            ? 'اتسجلت، بس حساب جوجل محتاج ربط تاني'\n            : 'الرد اتبعت جوه المحادثة');\n        });\n      }\n      S.screen = 'chats';\n      return loadChats().then(function () {\n        toast('اتبعت رد لـ ' + ((r && r.sent) || targets.length) + ' محادثات، كل واحد في شاته');\n      });\n    }).catch(function (e) { S.busy = false; toast(e.message); render(); });\n  }\n\n  function doReply() {\n    if (S.busy || !S.conv) return;\n    var ta = document.getElementById('reply');\n    var v = ta ? ta.value.trim() : '';\n    if (!v) return;\n    S.busy = true;\n    api('/api/chats/' + S.conv.id + '/reply', 'POST', { body: v }).then(function (r) {\n      S.busy = false;\n      return openChat(S.conv.id).then(function () {\n        if (r && r.email_status === 'google_relink') toast('الرسالة اتسجلت، بس حساب جوجل محتاج ربط تاني');\n        else if (r && r.email_status && r.email_status !== 'sent') toast('اتسجلت، بس الإيميل مخرجش');\n      });\n    }).catch(function (e) { S.busy = false; toast(e.message); render(); });\n  }\n\n  /* ---------- البداية ---------- */\n  render();\n  if (window.__MOCK_API) {\n    /* روابط سريعة للديمو بس (مش موجودة في السيرفر) */\n    window.__demo = {\n      open: openChat,\n      compose: function (seed) {\n        S.screen = 'compose';\n        S.to = (seed && seed.to) || [];\n        S.subject = (seed && seed.subject) || '';\n        S.body = (seed && seed.body) || '';\n        render();\n      },\n      auth: function () { S.me = null; S.screen = 'auth'; render(); },\n      account: function () { S.screen = 'account'; render(); },\n      pick: function () { S.screen = 'compose'; S.composeMode = 'pick'; S.picked = []; S.replyTargets = []; render(); },\n      pickMany: function (ids) { S.screen = 'compose'; S.composeMode = 'pick'; S.picked = ids || []; S.replyTargets = []; render(); },\n      replyMany: function (ids) {\n        S.screen = 'compose'; S.composeMode = 'reply';\n        S.replyTargets = S.chats.filter(function (c) { return (ids || []).indexOf(c.id) >= 0; });\n        S.picked = (ids || []).slice(); S.replyBody = '';\n        render();\n      },\n      replyCompose: function (id) {\n        var c = null;\n        S.chats.forEach(function (x) { if (String(x.id) === String(id)) c = x; });\n        if (!c) return;\n        S.screen = 'compose'; S.composeMode = 'reply'; S.replyTargets = [c]; S.picked = [c.id]; S.replyBody = '';\n        render();\n      }\n    };\n  }\n  /* رسالة بعد الرجوع من جوجل */\n  var gq = '';\n  try { gq = new URLSearchParams(location.search).get('google') || ''; } catch (e) { }\n  if (gq) {\n    try { history.replaceState(null, '', '/'); } catch (e) { }\n    setTimeout(function () {\n      if (gq === 'ok') toast('تم ربط حساب جوجل ❤ الرسايل هتتبعت من حسابك');\n      else if (gq === 'access_denied') toast('الحساب ده مش مضاف في المسموح لهم في جوجل');\n      else toast('مش عرفنا نكمل الدخول بجوجل، جرب تاني');\n    }, 900);\n  }\n  api('/api/me').then(function (r) {\n    S.me = r.user; S.mail = r.mail || {}; S.screen = 'chats';\n    var known = getAccounts().some(function (a) { return a.email === r.user.email; });\n    if (!known && r.token) addAccount(r.user, r.token);\n    return loadChats();\n  }).catch(function () {\n    if (!getAccounts().length) { S.me = null; S.screen = 'auth'; render(); }\n  });\n})();\n</script>\n</body>\n</html>\n";
+
+const PORT = process.env.PORT || 3000;
+const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
+const MAX_PER_SEND = 50;   // أقصى عدد مستقبلين في رسالة واحدة
+const MAX_PER_DAY = 300;   // حد يومي لحماية حساب جيميل (جيميل نفسه بيسمح بـ 500)
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const DB_PATH = path.join(DATA_DIR, 'bareedy.db');
+
+/* ---------- نسخة احتياطية مجانية على GitHub Gist (اختيارية) ----------
+   الاستضافة المجانية بتنسى الملفات لما تنام، فالنسخة دي بترجع البيانات أول ما السيرفر يقوم.
+   تتفعل لما تحط GITHUB_TOKEN و GIST_ID في إعدادات الاستضافة. */
+const GH = {
+  token: (process.env.GITHUB_TOKEN || '').trim(),
+  gist: (process.env.GIST_ID || '').trim(),
+  base: (process.env.GIST_API_BASE || 'https://api.github.com').replace(/\/+$/, ''),
+  file: 'bareedy.db',
+};
+const backup = { enabled: !!(GH.token && GH.gist), lastSavedAt: '', lastError: '', saving: false, dirty: false };
+
+function ghHeaders() {
+  return {
+    authorization: 'Bearer ' + GH.token,
+    accept: 'application/vnd.github+json',
+    'content-type': 'application/json',
+    'user-agent': 'bareedy',
+  };
+}
+
+async function restoreFromGist() {
+  if (!backup.enabled) return;
+  try {
+    if (fs.existsSync(DB_PATH) && fs.statSync(DB_PATH).size > 1024) return; /* فيه داتا محلية بالفعل */
+  } catch (e) { }
+  try {
+    const r = await fetch(GH.base + '/gists/' + GH.gist, { headers: ghHeaders() });
+    if (!r.ok) { backup.lastError = 'restore_' + r.status; return; }
+    const j = await r.json();
+    const f = j && j.files ? j.files[GH.file] : null;
+    if (!f || f.truncated || !f.content) return;
+    fs.writeFileSync(DB_PATH, Buffer.from(f.content, 'base64'));
+    console.log('تم استرجاع البيانات من النسخة الاحتياطية');
+  } catch (e) {
+    backup.lastError = 'restore_fail';
+  }
+}
+
+await restoreFromGist();
+const db = new DatabaseSync(DB_PATH);
+db.exec(`
+PRAGMA journal_mode = WAL;
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  pw TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS convs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  a TEXT NOT NULL,
+  b TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_at TEXT NOT NULL,
+  UNIQUE (a, b)
+);
+CREATE TABLE IF NOT EXISTS msgs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conv_id INTEGER NOT NULL,
+  sender TEXT NOT NULL,
+  subject TEXT,
+  body TEXT NOT NULL,
+  batch TEXT,
+  email_status TEXT,
+  message_id TEXT,
+  in_reply_to TEXT,
+  refs TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reads (
+  conv_id INTEGER NOT NULL,
+  email TEXT NOT NULL,
+  last_read_id INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (conv_id, email)
+);
+CREATE INDEX IF NOT EXISTS idx_msgs_conv ON msgs (conv_id, id);
+CREATE INDEX IF NOT EXISTS idx_convs_a ON convs (a, last_at);
+CREATE INDEX IF NOT EXISTS idx_convs_b ON convs (b, last_at);
+`);
+
+/* ترقية قواعد البيانات القديمة: نضيف أعمدة الهيدرز لو مش موجودة */
+{
+  const have = db.prepare('PRAGMA table_info(msgs)').all().map((c) => c.name);
+  for (const [name, type] of [['message_id', 'TEXT'], ['in_reply_to', 'TEXT'], ['refs', 'TEXT']]) {
+    if (!have.includes(name)) db.exec('ALTER TABLE msgs ADD COLUMN ' + name + ' ' + type);
+  }
+}
+
+/* ترقية: أعمدة ربط حساب جوجل على جدول المستخدمين */
+{
+  const have = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  for (const [name, type] of [['google_sub', 'TEXT'], ['google_email', 'TEXT'], ['google_refresh', 'TEXT'], ['google_access', 'TEXT'], ['google_exp', 'INTEGER'], ['google_dead', 'INTEGER']]) {
+    if (!have.includes(name)) db.exec('ALTER TABLE users ADD COLUMN ' + name + ' ' + type);
+  }
+}
+
+/* ---------------- أدوات صغيرة ---------------- */
+
+async function saveNow() {
+  if (!backup.enabled) return;
+  if (backup.saving) { backup.dirty = true; return; }
+  backup.saving = true;
+  try {
+    try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch (e) { }
+    const buf = fs.readFileSync(DB_PATH);
+    const r = await fetch(GH.base + '/gists/' + GH.gist, {
+      method: 'PATCH',
+      headers: ghHeaders(),
+      body: JSON.stringify({ files: { [GH.file]: { content: buf.toString('base64') } } }),
+    });
+    if (!r.ok) backup.lastError = 'save_' + r.status;
+    else { backup.lastSavedAt = new Date().toISOString(); backup.lastError = ''; }
+  } catch (e) {
+    backup.lastError = 'save_fail';
+  }
+  backup.saving = false;
+  if (backup.dirty) { backup.dirty = false; saveNow(); }
+}
+
+let saveTimer = null;
+function scheduleSave() {
+  if (!backup.enabled) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, 1500);
+}
+
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, async () => { try { await saveNow(); } catch (e) { } process.exit(0); });
+}
+
+const now = () => new Date().toISOString();
+const lower = (e) => String(e || '').trim().toLowerCase();
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i;
+const isEmail = (e) => EMAIL_RE.test(String(e || '').trim());
+
+function hashPw(pw) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const h = crypto.scryptSync(pw, salt, 64).toString('hex');
+  return salt + ':' + h;
+}
+function checkPw(pw, stored) {
+  try {
+    const [salt, h] = String(stored).split(':');
+    const a = crypto.scryptSync(pw, salt, 64);
+    const b = Buffer.from(h, 'hex');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch { return false; }
+}
+function parseCookies(req) {
+  const out = {};
+  String(req.headers.cookie || '').split(';').forEach((p) => {
+    const i = p.indexOf('=');
+    if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim());
+  });
+  return out;
+}
+function setSessionCookie(req, res, token) {
+  const secure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.setHeader('Set-Cookie', 'sid=' + token + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + (60 * 60 * 24 * 30) + (secure ? '; Secure' : ''));
+}
+function clearSessionCookie(res) {
+  res.setHeader('Set-Cookie', 'sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+}
+
+/* حد بسيط على المحاولات المتكررة (في الذاكرة) */
+const hits = new Map();
+function limited(key, max, windowMs) {
+  const t = Date.now();
+  const rec = hits.get(key) || { n: 0, until: t + windowMs };
+  if (t > rec.until) { rec.n = 0; rec.until = t + windowMs; }
+  rec.n += 1;
+  hits.set(key, rec);
+  return rec.n > max;
+}
+
+/* ---------------- البريد الصادر ---------------- */
+
+const MAIL = {
+  gmailUser: (process.env.GMAIL_USER || '').trim(),
+  gmailPass: (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, ''),
+  brevoKey: (process.env.BREVO_API_KEY || '').trim(),
+  fromEmail: (process.env.MAIL_FROM || process.env.GMAIL_USER || '').trim(),
+  fromName: (process.env.MAIL_FROM_NAME || 'SooLy').trim(),
+};
+
+function mailDomain() {
+  const from = (MAIL.fromEmail || MAIL.gmailUser || 'bareedy.local');
+  const d = from.split('@')[1] || 'bareedy.local';
+  return d.replace(/[^a-zA-Z0-9.\-]/g, '') || 'bareedy.local';
+}
+function newMessageId(dom) {
+  return '<' + crypto.randomUUID() + '@' + (dom || mailDomain()) + '>';
+}
+/* دومين الرسالة حسب الحساب اللي بيبعت (حساب جوجل لو مربوط) */
+function mailDomainFor(me) {
+  const row = me ? db.prepare('SELECT google_email FROM users WHERE email = ?').get(me) : null;
+  const from = (row && row.google_email) || MAIL.fromEmail || MAIL.gmailUser || me || 'bareedy.local';
+  const d = String(from).split('@')[1] || 'bareedy.local';
+  return d.replace(/[^a-zA-Z0-9.\-]/g, '') || 'bareedy.local';
+}
+function replySubject(original) {
+  const base = String(original || '').replace(/^(\s*(re|رد|رد:)\s*:?\s*)+/i, '').trim();
+  return base ? 'Re: ' + base : '';
+}
+
+function mailMode() {
+  if (MAIL.gmailUser && MAIL.gmailPass) return 'gmail';
+  if (MAIL.brevoKey) return 'brevo';
+  return 'off';
+}
+
+let transporter = null;
+function getTransporter() {
+  if (!transporter) {
+    transporter = nodemailer.createTransport({
+      host: process.env.SMTP_HOST || 'smtp.gmail.com',
+      port: Number(process.env.SMTP_PORT || 465),
+      secure: String(process.env.SMTP_SECURE || '1') !== '0',
+      auth: { user: MAIL.gmailUser, pass: MAIL.gmailPass },
+    });
+  }
+  return transporter;
+}
+
+function emailHtml({ body, fromName }) {
+  const safe = String(body).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+  return '<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;font-size:16px;line-height:1.8;color:#1a1a1a">' + safe + '</div>' +
+    '<div style="margin-top:26px;padding-top:14px;border-top:1px solid #eee;font-family:Tahoma,Arial,sans-serif;font-size:12px;color:#999">' +
+    'الرسالة دي وصلتك من SooLy — تطبيق رسايل بالإيميل. تقدر ترد على الإيميل ده مباشرة.</div>';
+}
+
+/* بيبعت إيميل واحد لمستقبل واحد (كل واحد لوحده، من غير CC) */
+async function sendOne({ to, subject, body, fromName, messageId, inReplyTo, references }) {
+  const mode = mailMode();
+  if (mode === 'off') return { ok: false, reason: 'not_configured' };
+  try {
+    if (mode === 'gmail') {
+      const mail = {
+        from: '"' + fromName + '" <' + (MAIL.fromEmail || MAIL.gmailUser) + '>',
+        to,
+        subject,
+        text: body + '\n\n—\nالرسالة دي وصلتك من SooLy. تقدر ترد على الإيميل ده مباشرة.',
+        html: emailHtml({ body, fromName }),
+        replyTo: MAIL.fromEmail || MAIL.gmailUser,
+      };
+      if (messageId) mail.messageId = messageId;
+      if (inReplyTo) mail.inReplyTo = inReplyTo;
+      if (references) mail.references = references;
+      await getTransporter().sendMail(mail);
+      return { ok: true };
+    }
+    const r = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': MAIL.brevoKey, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        sender: { name: fromName, email: MAIL.fromEmail },
+        to: [{ email: to }],
+        subject,
+        textContent: body,
+        htmlContent: emailHtml({ body, fromName }),
+        headers: {
+          ...(messageId ? { 'Message-ID': messageId } : {}),
+          ...(inReplyTo ? { 'In-Reply-To': inReplyTo } : {}),
+          ...(references ? { References: references } : {}),
+        },
+      }),
+    });
+    if (!r.ok) return { ok: false, reason: 'brevo_' + r.status };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: (err && err.message ? err.message : 'send_failed').slice(0, 120) };
+  }
+}
+
+/* ---------------- جوجل: دخول وإرسال من حساب المستخدم ----------------
+   المستخدم بيدوس "المتابعة بحساب جوجل"، بيدخل بحسابه، وبيوافق على صلاحية الإرسال بس.
+   بعدها الرسايل بتتبعت من حسابه هو عن طريق Gmail API (من غير باسورد تطبيقات ولا SMTP).
+   الإعدادات المطلوبة: GOOGLE_CLIENT_ID و GOOGLE_CLIENT_SECRET */
+const GOOGLE = {
+  id: (process.env.GOOGLE_CLIENT_ID || '').trim(),
+  secret: (process.env.GOOGLE_CLIENT_SECRET || '').trim(),
+  authUrl: (process.env.GOOGLE_AUTH_URL || 'https://accounts.google.com/o/oauth2/v2/auth').trim(),
+  tokenUrl: (process.env.GOOGLE_TOKEN_URL || 'https://oauth2.googleapis.com/token').trim(),
+  userinfoUrl: (process.env.GOOGLE_USERINFO_URL || 'https://www.googleapis.com/oauth2/v3/userinfo').trim(),
+  gmailBase: (process.env.GMAIL_API_BASE || 'https://gmail.googleapis.com').replace(/\/+$/, ''),
+  scope: 'openid email profile https://www.googleapis.com/auth/gmail.send',
+};
+const googleReady = () => !!(GOOGLE.id && GOOGLE.secret);
+const isSecureReq = (req) => req.secure || String(req.headers['x-forwarded-proto'] || '').indexOf('https') === 0;
+
+/* رابط التطبيق العام (لازم يطابق اللي متسجل في جوجل) */
+function baseUrl(req) {
+  const fixed = (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (fixed) return fixed;
+  const proto = String(req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http')).split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  return proto + '://' + host;
+}
+const googleRedirect = (req) => baseUrl(req) + '/auth/google/callback';
+
+function googleAuthUrl(redirectUri, state) {
+  const p = new URLSearchParams({
+    client_id: GOOGLE.id,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: GOOGLE.scope,
+    access_type: 'offline',
+    prompt: 'consent',
+    include_granted_scopes: 'true',
+    state,
+  });
+  return GOOGLE.authUrl + '?' + p.toString();
+}
+
+async function googleToken(params) {
+  const body = new URLSearchParams(Object.assign({ client_id: GOOGLE.id, client_secret: GOOGLE.secret }, params));
+  const r = await fetch(GOOGLE.tokenUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+    body: body.toString(),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error('google_token_' + r.status + (j && j.error ? '_' + j.error : ''));
+  return j;
+}
+
+async function googleUserinfo(access) {
+  const r = await fetch(GOOGLE.userinfoUrl, { headers: { authorization: 'Bearer ' + access, accept: 'application/json' } });
+  if (!r.ok) throw new Error('google_userinfo_' + r.status);
+  return r.json();
+}
+
+/* access token صالح، وبيتجدد لوحده لو خلص (مرة واحدة بس لو كذا رسالة بتبعت مع بعض) */
+const googleRefreshing = new Map();
+async function googleAccess(userId) {
+  const u = db.prepare('SELECT id, google_access, google_exp, google_refresh FROM users WHERE id = ?').get(userId);
+  if (!u || !u.google_refresh) return null;
+  if (u.google_access && Number(u.google_exp || 0) > Date.now() + 60000) return u.google_access;
+  if (googleRefreshing.has(u.id)) return googleRefreshing.get(u.id);
+  const p = (async () => {
+    try {
+      const j = await googleToken({ grant_type: 'refresh_token', refresh_token: u.google_refresh });
+      if (!j.access_token) {
+        db.prepare('UPDATE users SET google_dead = 1 WHERE id = ?').run(u.id);
+        scheduleSave();
+        return null;
+      }
+      db.prepare('UPDATE users SET google_access = ?, google_exp = ?, google_dead = 0 WHERE id = ?')
+        .run(j.access_token, Date.now() + Number(j.expires_in || 3600) * 1000, u.id);
+      scheduleSave();
+      return j.access_token;
+    } catch (e) {
+      /* التوكن مبقى صالح (سحب الصلاحية أو خلصت مدة الـ test user) → محتاج يربط تاني */
+      db.prepare('UPDATE users SET google_dead = 1 WHERE id = ?').run(u.id);
+      scheduleSave();
+      return null;
+    } finally {
+      googleRefreshing.delete(u.id);
+    }
+  })();
+  googleRefreshing.set(u.id, p);
+  return p;
+}
+
+function b64url(buf) {
+  return Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function b64lines(str) {
+  return Buffer.from(String(str), 'utf8').toString('base64').replace(/(.{76})/g, '$1\r\n');
+}
+function mimeSubject(s) {
+  return '=?UTF-8?B?' + Buffer.from(String(s || ''), 'utf8').toString('base64') + '?=';
+}
+
+/* بنبني رسالة MIME كاملة (نفس هيدرز السلسلة) وبنبعتها لجوجل */
+function buildRawMime({ from, to, subject, text, html, messageId, inReplyTo, references }) {
+  const boundary = 'sooly_' + crypto.randomBytes(12).toString('hex');
+  const head = [
+    'From: ' + from,
+    'To: ' + to,
+    'Subject: ' + mimeSubject(subject),
+    'MIME-Version: 1.0',
+    'Date: ' + new Date().toUTCString(),
+    'Content-Type: multipart/alternative; boundary="' + boundary + '"',
+  ];
+  if (messageId) head.push('Message-ID: ' + messageId);
+  if (inReplyTo) head.push('In-Reply-To: ' + inReplyTo);
+  if (references) head.push('References: ' + references);
+  const body = [
+    '--' + boundary,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    b64lines(text),
+    '--' + boundary,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    b64lines(html),
+    '--' + boundary + '--',
+    '',
+  ].join('\r\n');
+  return b64url(head.join('\r\n') + '\r\n\r\n' + body);
+}
+
+async function sendViaGmail(user, opts) {
+  const access = await googleAccess(user.id);
+  if (!access) return { ok: false, reason: 'google_relink' };
+  const row = db.prepare('SELECT name, google_email FROM users WHERE id = ?').get(user.id) || {};
+  const from = lower(row.google_email || user.email);
+  const raw = buildRawMime({
+    from: '"' + (opts.fromName || MAIL.fromName) + '" <' + from + '>',
+    to: opts.to,
+    subject: opts.subject,
+    text: opts.body + '\n\n—\nالرسالة دي وصلتك من SooLy. تقدر ترد على الإيميل ده مباشرة.',
+    html: emailHtml({ body: opts.body, fromName: opts.fromName || MAIL.fromName }),
+    messageId: opts.messageId,
+    inReplyTo: opts.inReplyTo,
+    references: opts.references,
+  });
+  try {
+    const r = await fetch(GOOGLE.gmailBase + '/gmail/v1/users/me/messages/send', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + access, 'content-type': 'application/json' },
+      body: JSON.stringify({ raw }),
+    });
+    if (!r.ok) {
+      const t = await r.text().catch(() => '');
+      console.log('gmail send failed ' + r.status + ' ' + String(t).slice(0, 300));
+      return { ok: false, reason: 'gmail_' + r.status };
+    }
+    return { ok: true, via: 'google' };
+  } catch (err) {
+    return { ok: false, reason: (err && err.message ? err.message : 'gmail_failed').slice(0, 120) };
+  }
+}
+
+/* بيختار طريقة الإرسال: حساب جوجل بتاع المستخدم لو مربوط، وإلا SMTP/Brevo */
+async function deliver(me, opts) {
+  const o = Object.assign({ fromName: MAIL.fromName }, opts);
+  const row = db.prepare('SELECT id, email, google_refresh FROM users WHERE email = ?').get(me);
+  if (row && row.google_refresh) {
+    const g = await sendViaGmail({ id: row.id, email: row.email }, o);
+    if (g.ok) return g;
+    if (mailMode() === 'off') return g;
+  }
+  return sendOne(o);
+}
+
+/* وضع الإرسال الفعلي للحساب ده */
+function accountMode(me) {
+  const row = db.prepare('SELECT google_refresh FROM users WHERE email = ?').get(me);
+  if (row && row.google_refresh) return 'google';
+  return mailMode();
+}
+
+function googlePage(title, text) {
+  return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1"><title>' + title + '</title>' +
+    '<style>body{margin:0;background:#0f0b0e;color:#f7eef2;font-family:Tahoma,Arial,sans-serif;' +
+    'display:flex;min-height:100dvh;align-items:center;justify-content:center;padding:24px;text-align:center}' +
+    'div{max-width:420px}a{color:#f292b0}</style></head><body><div>' +
+    '<h2 style="margin:0 0 12px;font-size:19px">' + title + '</h2>' +
+    '<p style="line-height:1.9;color:#c9b6c0;font-size:14px">' + text + '</p>' +
+    '<p style="margin-top:18px"><a href="/">رجوع لـ SooLy</a></p></div></body></html>';
+}
+
+/* ---------------- السيرفر ---------------- */
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '256kb' }));
+
+function sessionToken(req) {
+  const fromHeader = String(req.headers['x-session'] || '').trim();
+  return fromHeader || parseCookies(req).sid || '';
+}
+
+function auth(req, res, next) {
+  const token = sessionToken(req);
+  if (!token) return res.status(401).json({ error: 'محتاج تسجل دخول' });
+  const row = db.prepare('SELECT s.token, s.expires_at, u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?').get(token);
+  if (!row || row.expires_at < now()) return res.status(401).json({ error: 'الجلسة انتهت، سجل دخول تاني' });
+  req.user = { id: row.id, email: lower(row.email), name: row.name };
+  next();
+}
+
+function todaySent(email) {
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  const row = db.prepare('SELECT COUNT(*) AS n FROM msgs WHERE sender = ? AND created_at >= ?').get(email, start.toISOString());
+  return row ? row.n : 0;
+}
+
+/* --- حساب --- */
+
+app.post('/api/signup', (req, res) => {
+  if (limited('signup:' + req.ip, 20, 60 * 60 * 1000)) return res.status(429).json({ error: 'محاولات كتير، جرب بعد شوية' });
+  const email = lower(req.body.email);
+  const name = String(req.body.name || '').trim().slice(0, 40);
+  const password = String(req.body.password || '');
+  if (!isEmail(email)) return res.status(400).json({ error: 'اكتب إيميل صح' });
+  if (password.length < 6) return res.status(400).json({ error: 'الباسورد ٦ حروف على الأقل' });
+  if (db.prepare('SELECT id FROM users WHERE email = ?').get(email)) return res.status(409).json({ error: 'الإيميل ده متسجل قبل كده' });
+  const display = name || email.split('@')[0];
+  const info = db.prepare('INSERT INTO users (email, name, pw, created_at) VALUES (?,?,?,?)').run(email, display, hashPw(password), now());
+  const token = crypto.randomBytes(24).toString('hex');
+  db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?,?,?,?)')
+    .run(token, info.lastInsertRowid, now(), new Date(Date.now() + 30 * 864e5).toISOString());
+  setSessionCookie(req, res, token);
+  scheduleSave();
+  res.json({ user: { email, name: display }, token });
+});
+
+app.post('/api/login', (req, res) => {
+  if (limited('login:' + req.ip, 40, 15 * 60 * 1000)) return res.status(429).json({ error: 'محاولات كتير، جرب بعد شوية' });
+  const email = lower(req.body.email);
+  const password = String(req.body.password || '');
+  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  if (!user || !checkPw(password, user.pw)) return res.status(401).json({ error: 'الإيميل أو الباسورد غلط' });
+  const token = crypto.randomBytes(24).toString('hex');
+  db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?,?,?,?)')
+    .run(token, user.id, now(), new Date(Date.now() + 30 * 864e5).toISOString());
+  setSessionCookie(req, res, token);
+  scheduleSave();
+  res.json({ user: { email: user.email, name: user.name }, token });
+});
+
+app.post('/api/logout', (req, res) => {
+  const token = sessionToken(req);
+  if (token) db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+  clearSessionCookie(res);
+  scheduleSave();
+  res.json({ ok: true });
+});
+
+/* --- دخول بحساب جوجل --- */
+
+app.get('/auth/google', (req, res) => {
+  if (!googleReady()) return res.status(503).type('html').send(googlePage('إعداد جوجل لسه مش مظبوط',
+    'لازم تحط GOOGLE_CLIENT_ID و GOOGLE_CLIENT_SECRET في إعدادات الاستضافة، وتعيد التشغيل، وبعدها الزرار ده هيشتغل.'));
+  if (limited('gauth:' + req.ip, 30, 10 * 60 * 1000)) return res.status(429).type('html').send(googlePage('محاولات كتير', 'استنى شوية وجرب تاني.'));
+  const state = crypto.randomBytes(16).toString('hex');
+  res.setHeader('Set-Cookie', 'gstate=' + state + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=600' + (isSecureReq(req) ? '; Secure' : ''));
+  res.redirect(302, googleAuthUrl(googleRedirect(req), state));
+});
+
+app.get('/auth/google/callback', async (req, res) => {
+  const q = req.query || {};
+  const saved = parseCookies(req).gstate || '';
+  if (q.error) return res.redirect(302, '/?google=' + encodeURIComponent(String(q.error)));
+  if (!googleReady()) return res.status(503).type('html').send(googlePage('إعداد جوجل لسه مش مظبوط',
+    'لازم تحط GOOGLE_CLIENT_ID و GOOGLE_CLIENT_SECRET في إعدادات الاستضافة، وتعيد التشغيل.'));
+  if (!q.code || !q.state || !saved || String(q.state) !== saved) return res.redirect(302, '/?google=state');
+  try {
+    const tok = await googleToken({ code: String(q.code), redirect_uri: googleRedirect(req), grant_type: 'authorization_code' });
+    if (!tok.access_token) throw new Error('no_access');
+    const ui = await googleUserinfo(tok.access_token);
+    const email = lower(ui.email);
+    if (!isEmail(email)) throw new Error('no_email');
+    const name = String(ui.name || '').trim().slice(0, 40) || email.split('@')[0];
+    let user = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+    if (!user) {
+      /* حساب جديد من جوجل: من غير باسورد (باسورد عشوائي مش معروف لحد) */
+      const info = db.prepare('INSERT INTO users (email, name, pw, created_at) VALUES (?,?,?,?)')
+        .run(email, name, hashPw(crypto.randomBytes(24).toString('hex')), now());
+      user = { id: Number(info.lastInsertRowid) };
+    }
+    db.prepare("UPDATE users SET google_sub = ?, google_email = ?, google_access = ?, google_exp = ?, google_dead = 0, google_refresh = COALESCE(NULLIF(?, ''), google_refresh) WHERE id = ?")
+      .run(String(ui.sub || ''), email, tok.access_token, Date.now() + Number(tok.expires_in || 3600) * 1000, String(tok.refresh_token || ''), user.id);
+    const token = crypto.randomBytes(24).toString('hex');
+    db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?,?,?,?)')
+      .run(token, user.id, now(), new Date(Date.now() + 30 * 864e5).toISOString());
+    setSessionCookie(req, res, token);
+    scheduleSave();
+    res.redirect(302, '/?google=ok');
+  } catch (err) {
+    console.log('google callback failed: ' + (err && err.message ? err.message : 'unknown'));
+    res.redirect(302, '/?google=err');
+  }
+});
+
+/* فصل حساب جوجل عن الحساب المحلي */
+app.post('/api/google/unlink', auth, (req, res) => {
+  db.prepare('UPDATE users SET google_sub = NULL, google_refresh = NULL, google_access = NULL, google_exp = NULL, google_dead = 0 WHERE id = ?').run(req.user.id);
+  scheduleSave();
+  res.json({ ok: true });
+});
+
+app.get('/api/me', auth, (req, res) => {
+  const mode = mailMode();
+  const g = db.prepare('SELECT google_email, google_refresh, google_dead FROM users WHERE id = ?').get(req.user.id) || {};
+  const linked = !!g.google_refresh;
+  const eff = linked ? 'google' : mode;
+  res.json({
+    token: sessionToken(req),
+    user: req.user,
+    mail: {
+      configured: eff !== 'off',
+      mode: eff,
+      google: { available: googleReady(), linked, dead: !!g.google_dead, email: g.google_email || '' },
+      from: linked ? (g.google_email || req.user.email) : (mode === 'off' ? '' : (MAIL.fromEmail || MAIL.gmailUser)),
+      backup: { enabled: backup.enabled, lastSavedAt: backup.lastSavedAt, lastError: backup.lastError },
+      todaySent: todaySent(req.user.email),
+      dayLimit: MAX_PER_DAY,
+      perSend: MAX_PER_SEND,
+    },
+  });
+});
+
+/* --- المحادثات --- */
+
+app.get('/api/chats', auth, (req, res) => {
+  const me = req.user.email;
+  const rows = db.prepare(`
+    SELECT c.id, c.a, c.b, c.last_at,
+      (SELECT body FROM msgs m WHERE m.conv_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_body,
+      (SELECT sender FROM msgs m WHERE m.conv_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_sender,
+      (SELECT subject FROM msgs m WHERE m.conv_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_subject,
+      (SELECT subject FROM msgs m WHERE m.conv_id = c.id AND m.subject <> '' ORDER BY m.id ASC LIMIT 1) AS thread_subject,
+      (SELECT COUNT(*) FROM msgs m WHERE m.conv_id = c.id AND m.sender <> ?1
+         AND m.id > COALESCE((SELECT r.last_read_id FROM reads r WHERE r.conv_id = c.id AND r.email = ?1), 0)) AS unread,
+      (SELECT u.name FROM users u WHERE u.email = CASE WHEN c.a = ?1 THEN c.b ELSE c.a END) AS peer_name
+    FROM convs c
+    WHERE (c.a = ?1 OR c.b = ?1)
+      AND EXISTS (SELECT 1 FROM msgs m2 WHERE m2.conv_id = c.id)
+    ORDER BY c.last_at DESC
+    LIMIT 200
+  `).all(me);
+  res.json({
+    chats: rows.map((r) => ({
+      id: r.id,
+      peer_email: r.a === me ? r.b : r.a,
+      peer_name: r.peer_name || (r.a === me ? r.b : r.a).split('@')[0],
+      last_body: r.last_body || '',
+      last_subject: r.last_subject || '',
+      thread_subject: r.thread_subject || '',
+      last_sender: r.last_sender || '',
+      last_at: r.last_at,
+      unread: r.unread || 0,
+    })),
+  });
+});
+
+app.get('/api/chats/:id', auth, (req, res) => {
+  const me = req.user.email;
+  const id = Number(req.params.id);
+  const conv = db.prepare('SELECT * FROM convs WHERE id = ? AND (a = ? OR b = ?)').get(id, me, me);
+  if (!conv) return res.status(404).json({ error: 'المحادثة مش موجودة' });
+  const peer = conv.a === me ? conv.b : conv.a;
+  const peerUser = db.prepare('SELECT name FROM users WHERE email = ?').get(peer);
+  const msgs = db.prepare(`SELECT m.id, m.sender, m.subject, m.body, m.batch, m.email_status, m.message_id, m.in_reply_to, m.created_at,
+      (SELECT COUNT(*) FROM msgs b WHERE b.batch IS NOT NULL AND b.batch = m.batch) AS batch_count
+    FROM msgs m WHERE m.conv_id = ? ORDER BY m.id ASC LIMIT 500`).all(id);
+  const lastId = msgs.length ? msgs[msgs.length - 1].id : 0;
+  db.prepare(`INSERT INTO reads (conv_id, email, last_read_id) VALUES (?,?,?)
+              ON CONFLICT(conv_id, email) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`)
+    .run(id, me, lastId);
+  res.json({
+    chat: { id, peer_email: peer, peer_name: peerUser ? peerUser.name : peer.split('@')[0] },
+    messages: msgs.map((m) => ({
+      id: m.id, sender: m.sender, mine: m.sender === me, subject: m.subject || '',
+      body: m.body, created_at: m.created_at, email_status: m.email_status || '', batch: m.batch || '',
+      message_id: m.message_id || '', in_reply_to: m.in_reply_to || '',
+      batch_count: m.batch_count || 0,
+    })),
+  });
+});
+
+/* رد واحد على محادثة واحدة: نفس الشات، نفس سلسلة الإيميل، ومستقبل واحد بس */
+async function replyToConv(me, convId, body) {
+  const conv = db.prepare('SELECT * FROM convs WHERE id = ? AND (a = ? OR b = ?)').get(convId, me, me);
+  if (!conv) return { id: convId, ok: false, reason: 'not_found' };
+  const peer = conv.a === me ? conv.b : conv.a; /* المستقبل الوحيد: صاحب المحادثة */
+  const user = db.prepare('SELECT name FROM users WHERE email = ?').get(me);
+
+  /* نرد على آخر رسالة في المحادثة، ونكمل نفس سلسلة الإيميل */
+  const last = db.prepare('SELECT id, subject, message_id, refs FROM msgs WHERE conv_id = ? ORDER BY id DESC LIMIT 1').get(convId);
+  const first = db.prepare('SELECT subject FROM msgs WHERE conv_id = ? ORDER BY id ASC LIMIT 1').get(convId);
+  const subject = replySubject((last && last.subject) || (first && first.subject) || '');
+  const inReplyTo = (last && last.message_id) || null;
+  const references = [last && last.refs, last && last.message_id].filter(Boolean).join(' ') || null;
+  const mid = newMessageId(mailDomainFor(me));
+
+  const info = db.prepare('INSERT INTO msgs (conv_id, sender, subject, body, batch, email_status, message_id, in_reply_to, refs, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+    .run(convId, me, subject, body, null, 'pending', mid, inReplyTo, references, now());
+  db.prepare('UPDATE convs SET last_at = ? WHERE id = ?').run(now(), convId);
+
+  const sent = await deliver(me, {
+    to: peer, subject, body,
+    messageId: mid, inReplyTo, references,
+  });
+  db.prepare('UPDATE msgs SET email_status = ? WHERE id = ?').run(sent.ok ? 'sent' : (sent.reason || 'failed'), info.lastInsertRowid);
+  return { id: convId, ok: true, peer, subject, email_status: sent.ok ? 'sent' : (sent.reason || 'failed') };
+}
+
+app.post('/api/chats/:id/reply', auth, async (req, res) => {
+  const body = String(req.body.body || '').trim();
+  if (!body) return res.status(400).json({ error: 'اكتب رسالة الأول' });
+  const r = await replyToConv(req.user.email, Number(req.params.id), body);
+  if (!r.ok) return res.status(404).json({ error: 'المحادثة مش موجودة' });
+  scheduleSave();
+  res.json({ ok: true, email_status: r.email_status, subject: r.subject, to: r.peer });
+});
+
+/* نفس الرد على كذا محادثة موجودة: كل واحدة بتاخد رد لوحدها في شاتها */
+app.post('/api/reply-many', auth, async (req, res) => {
+  const me = req.user.email;
+  const body = String(req.body.body || '').trim();
+  if (!body) return res.status(400).json({ error: 'اكتب رسالة الأول' });
+  const ids = Array.from(new Set((Array.isArray(req.body.ids) ? req.body.ids : [])
+    .map((x) => Number(x)).filter((x) => Number.isFinite(x))));
+  if (!ids.length) return res.status(400).json({ error: 'اختار محادثة واحدة على الأقل' });
+  if (ids.length > MAX_PER_SEND) return res.status(400).json({ error: 'أقصى عدد في المرة ' + MAX_PER_SEND });
+  if (todaySent(me) + ids.length > MAX_PER_DAY) return res.status(429).json({ error: 'وصلت للحد اليومي (' + MAX_PER_DAY + ' رسالة). جرب بكرة' });
+  if (limited('send:' + me, 60, 60 * 60 * 1000)) return res.status(429).json({ error: 'بتبعت بسرعة زيادة، استنى شوية' });
+
+  const results = [];
+  for (let i = 0; i < ids.length; i += 4) {
+    const chunk = ids.slice(i, i + 4);
+    const outs = await Promise.all(chunk.map((cid) => replyToConv(me, cid, body)));
+    outs.forEach((o) => results.push(o));
+  }
+  scheduleSave();
+  const okList = results.filter((r) => r.ok);
+  res.json({
+    ok: true,
+    sent: okList.length,
+    failed: results.filter((r) => !r.ok).map((r) => ({ id: r.id, reason: r.reason })),
+    results: okList.map((r) => ({ id: r.id, to: r.peer, subject: r.subject, email_status: r.email_status })),
+  });
+});
+
+/* --- إرسال لشخص أو لكذا شخص مرة واحدة (كل واحد في شات لوحده) --- */
+
+app.post('/api/send', auth, async (req, res) => {
+  const me = req.user.email;
+  const meUser = db.prepare('SELECT name FROM users WHERE email = ?').get(me);
+  const myName = meUser ? meUser.name : MAIL.fromName;
+  const body = String(req.body.body || '').trim();
+  const subject = String(req.body.subject || '').trim().slice(0, 160);
+  if (!body) return res.status(400).json({ error: 'اكتب نص الرسالة' });
+  if (limited('send:' + me, 60, 60 * 60 * 1000)) return res.status(429).json({ error: 'بتبعت بسرعة زيادة، استنى شوية' });
+
+  const list = Array.from(new Set((Array.isArray(req.body.to) ? req.body.to : String(req.body.to || '').split(/[,;\s]+/))
+    .map(lower).filter(Boolean)));
+  const bad = list.filter((e) => !isEmail(e));
+  if (bad.length) return res.status(400).json({ error: 'إيميل غلط: ' + bad.join(', ') });
+  if (!list.length) return res.status(400).json({ error: 'حدد مين هيوصله الرسالة' });
+  if (list.length > MAX_PER_SEND) return res.status(400).json({ error: 'أقصى عدد في المرة ' + MAX_PER_SEND });
+  if (todaySent(me) + list.length > MAX_PER_DAY) return res.status(429).json({ error: 'وصلت للحد اليومي (' + MAX_PER_DAY + ' رسالة). جرب بكرة' });
+
+  const finalSubject = subject || ('رسالة من SooLy');
+  const batch = crypto.randomBytes(8).toString('hex');
+  const stamp = now();
+  const results = [];
+
+  const upsert = db.prepare('INSERT INTO convs (a, b, created_at, last_at) VALUES (?,?,?,?) ON CONFLICT(a,b) DO UPDATE SET last_at = excluded.last_at');
+  const findConv = db.prepare('SELECT id FROM convs WHERE a = ? AND b = ?');
+  const insertMsg = db.prepare('INSERT INTO msgs (conv_id, sender, subject, body, batch, email_status, message_id, in_reply_to, refs, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)');
+
+  for (const peer of list) {
+    if (peer === me) { results.push({ email: peer, ok: false, reason: 'self' }); continue; }
+    const a = me < peer ? me : peer;
+    const b = me < peer ? peer : me;
+    upsert.run(a, b, stamp, stamp);
+    const conv = findConv.get(a, b);
+    const mid = newMessageId(mailDomainFor(me));
+    const info = insertMsg.run(conv.id, me, finalSubject, body, batch, 'pending', mid, null, null, stamp);
+    results.push({ email: peer, ok: true, msgId: info.lastInsertRowid, convId: conv.id, messageId: mid });
+  }
+
+  /* الإيميلات بتتبعت ورا بعض بمجموعات صغيرة */
+  const toSend = results.filter((r) => r.ok);
+  let emailed = 0; const failures = [];
+  for (let i = 0; i < toSend.length; i += 4) {
+    const chunk = toSend.slice(i, i + 4);
+    const outs = await Promise.all(chunk.map((r) => deliver(me, { to: r.email, subject: finalSubject, body, messageId: r.messageId })));
+    outs.forEach((o, k) => {
+      const r = chunk[k];
+      db.prepare('UPDATE msgs SET email_status = ? WHERE id = ?').run(o.ok ? 'sent' : (o.reason || 'failed'), r.msgId);
+      if (o.ok) emailed += 1; else failures.push({ email: r.email, reason: o.reason || 'failed' });
+    });
+  }
+
+  scheduleSave();
+  res.json({
+    ok: true,
+    sent: toSend.length,
+    emailed,
+    mailMode: accountMode(me),
+    failures,
+    skipped: results.filter((r) => !r.ok).map((r) => r.email),
+    batch,
+  });
+});
+
+app.post('/api/test-mail', auth, async (req, res) => {
+  const r = await deliver(req.user.email, {
+    to: req.user.email,
+    subject: 'تجربة من SooLy',
+    body: 'تمام! الإيميل شغال، وأي رسالة تبعتها من SooLy هتوصل من العنوان ده.',
+    fromName: req.user.name,
+  });
+  res.json({ ok: r.ok, reason: r.reason || '' });
+});
+
+app.get('/api/backup', auth, (req, res) => res.json({ enabled: backup.enabled, lastSavedAt: backup.lastSavedAt, lastError: backup.lastError }));
+app.post('/api/backup', auth, async (req, res) => { await saveNow(); res.json({ enabled: backup.enabled, lastSavedAt: backup.lastSavedAt, lastError: backup.lastError }); });
+
+app.get('/health', (req, res) => res.json({ ok: true, mode: mailMode(), backup: backup.enabled }));
+
+const LEGAL_PAGE = (title, body) => `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · SooLy</title>
+<style>body{background:#0d0f12;color:#e7e9ee;font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;line-height:1.9;margin:0;padding:28px 20px 60px}
+h1{font-size:22px;margin:0 0 18px}h2{font-size:16px;margin:22px 0 6px;color:#9fe6b0}p,li{font-size:15px;color:#c9ced8}
+a{color:#9fe6b0}ul{padding-inline-start:20px}.en{direction:ltr;text-align:left;margin-top:34px;border-top:1px solid #23272e;padding-top:22px}
+.wrap{max-width:640px;margin:0 auto}</style></head>
+<body><div class="wrap"><h1>${title}</h1>${body}</div></body></html>`;
+
+app.get('/privacy', (req, res) => res.type('html').send(LEGAL_PAGE('سياسة الخصوصية', `
+<p>SooLy تطبيق صغير لتبعت رسايل إيميل من عنوانك انت، ومعاك صحابك.</p>
+<h2>إيه اللي بنحفظه</h2>
+<ul>
+<li>الاسم والإيميل اللي بتسجل بيهم في التطبيق.</li>
+<li>لو ربطت حساب جوجل: تصريح (token) بيخلينا نبعت رسايل من عنوانك انت بس. مش بنقرا صندوق الوارد بتاعك.</li>
+<li>الرسايل اللي بتكتبها في التطبيق، عشان تقدر ترجع تلاقيها.</li>
+</ul>
+<h2>مش بنعمله</h2>
+<ul>
+<li>مش بنبيع بياناتك ولا بنشاركها مع حد.</li>
+<li>مش بنستخدمها في إعلانات.</li>
+</ul>
+<h2>حذف بياناتك</h2>
+<p>لو عايز تمسح حسابك وكل اللي محفوظ عنه، ابعت من الإيميل اللي مسجل بيه على <a href="mailto:helpmotaz2@gmail.com">helpmotaz2@gmail.com</a> وهنمسحه.</p>
+<h2>التواصل</h2>
+<p><a href="mailto:helpmotaz2@gmail.com">helpmotaz2@gmail.com</a></p>
+<div class="en">
+<h2>Privacy policy (English)</h2>
+<p>SooLy lets you send email from your own address, together with your friends.</p>
+<p><b>What we store:</b> the name and email you sign up with; if you link Google, an OAuth token that lets the app send mail from your address only (we do not read your inbox); and the messages you write in the app.</p>
+<p><b>What we do not do:</b> we do not sell or share your data, and we do not use it for advertising.</p>
+<p><b>Deletion:</b> email <a href="mailto:helpmotaz2@gmail.com">helpmotaz2@gmail.com</a> from your account address and we will delete your account and its data.</p>
+</div>`)));
+
+app.get('/terms', (req, res) => res.type('html').send(LEGAL_PAGE('شروط الاستخدام', `
+<p>باستخدامك SooLy انت موافق على الشروط دي.</p>
+<h2>الاستخدام</h2>
+<ul>
+<li>الخدمة بتتقدم كما هي، وممكن تتوقف أو تتغير في أي وقت.</li>
+<li>ممنوع تستخدمها في رسايل مزعجة (spam) أو أي حاجة مخالفة للقانون أو لشروط جوجل.</li>
+<li>انت المسؤول عن الرسايل اللي بتبعتها من حسابك.</li>
+</ul>
+<h2>حسابك</h2>
+<p>تقدر توقف ربط جوجل في أي وقت من «حسابي»، وتقدر تطلب مسح حسابك بمراسلة <a href="mailto:helpmotaz2@gmail.com">helpmotaz2@gmail.com</a>.</p>
+<div class="en">
+<h2>Terms of service (English)</h2>
+<p>By using SooLy you agree to these terms. The service is provided as is and may change or stop at any time. You may not use it to send spam or anything unlawful or against Google's policies. You are responsible for the messages sent from your account. You can unlink Google at any time, and you can ask for your account to be deleted by emailing <a href="mailto:helpmotaz2@gmail.com">helpmotaz2@gmail.com</a>.</p>
+</div>`)));
+
+app.get('/', (req, res) => res.type('html').send(CLIENT_HTML));
+app.use((req, res) => res.status(404).json({ error: 'مش موجود' }));
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log('SooLy شغال على البورت ' + PORT + ' | وضع الإيميل: ' + mailMode());
+});
