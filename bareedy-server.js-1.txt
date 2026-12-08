@@ -255,9 +255,7 @@ function getTransporter() {
 
 function emailHtml({ body, fromName }) {
   const safe = String(body).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
-  return '<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;font-size:16px;line-height:1.8;color:#1a1a1a">' + safe + '</div>' +
-    '<div style="margin-top:26px;padding-top:14px;border-top:1px solid #eee;font-family:Tahoma,Arial,sans-serif;font-size:12px;color:#999">' +
-    'الرسالة دي وصلتك من SooLy — تطبيق رسايل بالإيميل. تقدر ترد على الإيميل ده مباشرة.</div>';
+  return '<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;font-size:16px;line-height:1.8;color:#1a1a1a">' + safe + '</div>';
 }
 
 /* بيبعت إيميل واحد لمستقبل واحد (كل واحد لوحده، من غير CC) */
@@ -267,10 +265,10 @@ async function sendOne({ to, subject, body, fromName, messageId, inReplyTo, refe
   try {
     if (mode === 'gmail') {
       const mail = {
-        from: '"' + fromName + '" <' + (MAIL.fromEmail || MAIL.gmailUser) + '>',
+        from: (MAIL.fromEmail || MAIL.gmailUser),
         to,
         subject,
-        text: body + '\n\n—\nالرسالة دي وصلتك من SooLy. تقدر ترد على الإيميل ده مباشرة.',
+        text: body,
         html: emailHtml({ body, fromName }),
         replyTo: MAIL.fromEmail || MAIL.gmailUser,
       };
@@ -440,10 +438,10 @@ async function sendViaGmail(user, opts) {
   const row = db.prepare('SELECT name, google_email FROM users WHERE id = ?').get(user.id) || {};
   const from = lower(row.google_email || user.email);
   const raw = buildRawMime({
-    from: '"' + (opts.fromName || MAIL.fromName) + '" <' + from + '>',
+    from: from,
     to: opts.to,
     subject: opts.subject,
-    text: opts.body + '\n\n—\nالرسالة دي وصلتك من SooLy. تقدر ترد على الإيميل ده مباشرة.',
+    text: opts.body,
     html: emailHtml({ body: opts.body, fromName: opts.fromName || MAIL.fromName }),
     messageId: opts.messageId,
     inReplyTo: opts.inReplyTo,
@@ -716,8 +714,15 @@ async function replyToConv(me, convId, body) {
     .run(convId, me, subject, body, null, 'pending', mid, inReplyTo, references, now());
   db.prepare('UPDATE convs SET last_at = ? WHERE id = ?').run(now(), convId);
 
+  /* نقتبس آخر رسالة من الطرف التاني تحت الرد، زي أي إيميل عادي */
+  const orig = db.prepare('SELECT sender, body, created_at FROM msgs WHERE conv_id = ? AND sender <> ? ORDER BY id DESC LIMIT 1').get(convId, me);
+  const quoted = orig
+    ? '\n\n—\nفي ' + (orig.created_at || '') + '، ' + orig.sender + ' كتب:\n' +
+      String(orig.body || '').split('\n').map((l) => '> ' + l).join('\n')
+    : '';
+
   const sent = await deliver(me, {
-    to: peer, subject, body,
+    to: peer, subject, body: body + quoted,
     messageId: mid, inReplyTo, references,
   });
   db.prepare('UPDATE msgs SET email_status = ? WHERE id = ?').run(sent.ok ? 'sent' : (sent.reason || 'failed'), info.lastInsertRowid);
