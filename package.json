@@ -1,0 +1,17 @@
+{
+  "name": "bareedy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "bareedy-server.js-1.txt",
+  "scripts": {
+    "start": "node bareedy-server.js-1.txt"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "nodemailer": "^7.0.5"
+  }
+}
