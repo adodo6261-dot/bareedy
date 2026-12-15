@@ -340,7 +340,7 @@ const GOOGLE = {
   tokenUrl: (process.env.GOOGLE_TOKEN_URL || 'https://oauth2.googleapis.com/token').trim(),
   userinfoUrl: (process.env.GOOGLE_USERINFO_URL || 'https://www.googleapis.com/oauth2/v3/userinfo').trim(),
   gmailBase: (process.env.GMAIL_API_BASE || 'https://gmail.googleapis.com').replace(/\/+$/, ''),
-  scope: 'openid email profile https://www.googleapis.com/auth/gmail.send',
+  scope: 'openid email profile https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly',
 };
 const googleReady = () => !!(GOOGLE.id && GOOGLE.secret);
 const isSecureReq = (req) => req.secure || String(req.headers['x-forwarded-proto'] || '').indexOf('https') === 0;
@@ -515,9 +515,21 @@ async function sendViaGmail(user, opts) {
       console.log('gmail send failed ' + r.status + ' ' + String(t).slice(0, 300));
       return { ok: false, reason: 'gmail_' + r.status };
     }
-    let threadId = null;
-    try { const j = await r.json(); threadId = j && j.threadId ? j.threadId : null; } catch (e) { }
-    return { ok: true, via: 'google', threadId };
+    let threadId = null; let realMid = null; let gid = null;
+    try { const j = await r.json(); threadId = j && j.threadId ? j.threadId : null; gid = j && j.id ? j.id : null; } catch (e) { }
+    /* جوجل بيحط Message-ID بتاعه، فبنجيب الحقيقي ونستخدمه في الردود عشان تترابط عند اللي بيستلم */
+    if (gid) {
+      try {
+        const mr = await fetch(GOOGLE.gmailBase + '/gmail/v1/users/me/messages/' + gid + '?format=metadata&metadataHeaders=Message-ID', { headers: { authorization: 'Bearer ' + access } });
+        if (mr.ok) {
+          const mj = await mr.json();
+          const hs = (mj && mj.payload && mj.payload.headers) || [];
+          const h = hs.find(function (x) { return String(x.name).toLowerCase() === 'message-id'; });
+          if (h && h.value) realMid = String(h.value).trim();
+        }
+      } catch (e) { }
+    }
+    return { ok: true, via: 'google', threadId, realMid };
   } catch (err) {
     return { ok: false, reason: (err && err.message ? err.message : 'gmail_failed').slice(0, 120) };
   }
@@ -788,6 +800,7 @@ async function replyToConv(me, convId, body, attach, replyTo) {
     threadId: (anchor && anchor.gthread) || null,
   });
   db.prepare('UPDATE msgs SET email_status = ?, gthread = ? WHERE id = ?').run(sent.ok ? 'sent' : (sent.reason || 'failed'), (sent && sent.threadId) || (anchor && anchor.gthread) || null, info.lastInsertRowid);
+  if (sent && sent.realMid) db.prepare('UPDATE msgs SET message_id = ? WHERE id = ?').run(sent.realMid, info.lastInsertRowid);
   return { id: convId, ok: true, msgId: info.lastInsertRowid, peer, subject, email_status: sent.ok ? 'sent' : (sent.reason || 'failed') };
 }
 
@@ -892,6 +905,7 @@ app.post('/api/send', auth, async (req, res) => {
       try {
         const o = await deliver(me, { to: r.email, subject: finalSubject, body, messageId: r.messageId, inReplyTo: r.inReplyTo, references: r.references, threadId: r.gthread, attach: att.attach });
         db.prepare('UPDATE msgs SET email_status = ?, gthread = ? WHERE id = ?').run(o.ok ? 'sent' : (o.reason || 'failed'), (o && o.threadId) || r.gthread || null, r.msgId);
+        if (o && o.realMid) db.prepare('UPDATE msgs SET message_id = ? WHERE id = ?').run(o.realMid, r.msgId);
       } catch (e) {
         db.prepare('UPDATE msgs SET email_status = ? WHERE id = ?').run('failed', r.msgId);
       }
