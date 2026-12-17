@@ -17,9 +17,20 @@ const CLIENT_HTML = "<!doctype html>\n<html lang=\"ar\" dir=\"rtl\">\n<head>\n<m
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
 const MAX_PER_SEND = 50;   // أقصى عدد مستقبلين في رسالة واحدة
-const MAX_PER_DAY = 300;   // حد يومي لحماية حساب جيميل (جيميل نفسه بيسمح بـ 500)
+const MAX_PER_DAY = 500;   // حد يومي للرسايل الجديدة بس (الردود مش بتتحسب) — جيميل نفسه بيسمح بـ 500
 const SEND_GAP_MS = 10000;  // ١٠ ثواني بين كل رسالة والتانية
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/* طابور إرسال لكل حساب: لو بعت دفعة ورا دفعة، التانية بتستنى الأولى تخلص
+   بدل ما يشتغلوا مع بعض ويطلعوا أسرع من ١٠ ثواني. */
+const sendQueues = new Map();
+function enqueueSend(email, task) {
+  const prev = sendQueues.get(email) || Promise.resolve();
+  const run = prev.then(() => task()).catch(() => {});
+  sendQueues.set(email, run);
+  run.then(() => { if (sendQueues.get(email) === run) sendQueues.delete(email); });
+  return run;
+}
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_PATH = path.join(DATA_DIR, 'bareedy.db');
@@ -577,7 +588,7 @@ function auth(req, res, next) {
 
 function todaySent(email) {
   const start = new Date(); start.setHours(0, 0, 0, 0);
-  const row = db.prepare('SELECT COUNT(*) AS n FROM msgs WHERE sender = ? AND created_at >= ?').get(email, start.toISOString());
+  const row = db.prepare('SELECT COUNT(*) AS n FROM msgs WHERE sender = ? AND created_at >= ? AND in_reply_to IS NULL AND reply_to_id IS NULL').get(email, start.toISOString());
   return row ? row.n : 0;
 }
 
@@ -814,7 +825,6 @@ app.post('/api/reply-many', auth, async (req, res) => {
     .map((x) => Number(x)).filter((x) => Number.isFinite(x))));
   if (!ids.length) return res.status(400).json({ error: 'اختار محادثة واحدة على الأقل' });
   if (ids.length > MAX_PER_SEND) return res.status(400).json({ error: 'أقصى عدد في المرة ' + MAX_PER_SEND });
-  if (todaySent(me) + ids.length > MAX_PER_DAY) return res.status(429).json({ error: 'وصلت للحد اليومي (' + MAX_PER_DAY + ' رسالة). جرب بكرة' });
   if (limited('send:' + me, 60, 60 * 60 * 1000)) return res.status(429).json({ error: 'بتبعت بسرعة زيادة، استنى شوية' });
 
   const results = [];
@@ -886,7 +896,7 @@ app.post('/api/send', auth, async (req, res) => {
   const skipped = results.filter((r) => !r.ok).map((r) => r.email);
   const mode = accountMode(me);
 
-  (async () => {
+  enqueueSend(me, async () => {
     for (let i = 0; i < toSend.length; i++) {
       const r = toSend[i];
       try {
@@ -896,9 +906,9 @@ app.post('/api/send', auth, async (req, res) => {
         db.prepare('UPDATE msgs SET email_status = ? WHERE id = ?').run('failed', r.msgId);
       }
       scheduleSave();
-      if (i < toSend.length - 1) await sleep(SEND_GAP_MS);
+      await sleep(SEND_GAP_MS);
     }
-  })();
+  });
 
   scheduleSave();
   res.json({
