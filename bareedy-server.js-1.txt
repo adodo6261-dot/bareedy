@@ -578,12 +578,45 @@ async function sendViaGmail(user, opts) {
       console.log('gmail send failed ' + r.status + ' ' + String(t).slice(0, 300));
       return { ok: false, reason: 'gmail_' + r.status };
     }
-    let threadId = null;
-    try { const j = await r.json(); threadId = j && j.threadId ? j.threadId : null; } catch (e) { }
-    return { ok: true, via: 'google', threadId };
+    let threadId = null; let realId = null;
+    try {
+      const j = await r.json();
+      threadId = j && j.threadId ? j.threadId : null;
+      /* جوجل بيحط Message-ID بتاعه هو بدل اللي بنبعته، فبنجيب الـID الحقيقي
+         بعد الإرسال ونحفظه، عشان الردود الجاية تروح لنفس المحادثة عند المستلم. */
+      if (j && j.id) {
+        const m = await fetch(GOOGLE.gmailBase + '/gmail/v1/users/me/messages/' + encodeURIComponent(j.id) + '?format=metadata&metadataHeaders=Message-ID', { headers: { authorization: 'Bearer ' + access } });
+        if (m.ok) {
+          const mj = await m.json().catch(() => null);
+          const hs = (mj && mj.payload && mj.payload.headers) || [];
+          const hh = hs.find((x) => x && String(x.name).toLowerCase() === 'message-id');
+          if (hh && hh.value) realId = String(hh.value).trim();
+        }
+      }
+    } catch (e) { }
+    return { ok: true, via: 'google', threadId, realId };
   } catch (err) {
     return { ok: false, reason: (err && err.message ? err.message : 'gmail_failed').slice(0, 120) };
   }
+}
+
+/* آخر Message-ID حقيقي في محادثة جوجل — هو اللي المستلم شايفه، فبنبني عليه الرد */
+async function gmailThreadLastId(userRow, threadId) {
+  try {
+    if (!userRow || !threadId) return null;
+    const access = await googleAccess(userRow.id);
+    if (!access) return null;
+    const r = await fetch(GOOGLE.gmailBase + '/gmail/v1/users/me/threads/' + encodeURIComponent(threadId) + '?format=metadata&metadataHeaders=Message-ID', { headers: { authorization: 'Bearer ' + access } });
+    if (!r.ok) return null;
+    const j = await r.json().catch(() => null);
+    const list = (j && j.messages) || [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const hs = (list[i] && list[i].payload && list[i].payload.headers) || [];
+      const hh = hs.find((x) => x && String(x.name).toLowerCase() === 'message-id');
+      if (hh && hh.value) return String(hh.value).trim();
+    }
+  } catch (e) { }
+  return null;
 }
 
 /* بيختار طريقة الإرسال: حساب جوجل بتاع المستخدم لو مربوط، وإلا SMTP/Brevo */
@@ -837,8 +870,17 @@ async function replyToConv(me, convId, body, attach, replyTo) {
   /* الرد على رسالة معيّنة: بنكمل سلسلة الإيميل من عندها، وإلا من آخر رسالة */
   const parent = replyTo ? db.prepare('SELECT id, message_id, refs FROM msgs WHERE id = ? AND conv_id = ?').get(replyTo, convId) : null;
   const anchor = parent || last;
-  const inReplyTo = (anchor && anchor.message_id) || null;
-  const references = [anchor && anchor.refs, anchor && anchor.message_id].filter(Boolean).join(' ') || null;
+  let inReplyTo = (anchor && anchor.message_id) || null;
+  let references = [anchor && anchor.refs, anchor && anchor.message_id].filter(Boolean).join(' ') || null;
+  /* لو المحادثة دي خرجت من جوجل، بنجيب آخر Message-ID حقيقي منها ونرد عليه،
+     عشان الرد ينزل في نفس الشات عند اللي بيستقبل. */
+  if (anchor && anchor.gthread) {
+    const realLast = await gmailThreadLastId(db.prepare('SELECT id, google_refresh FROM users WHERE email = ?').get(me), anchor.gthread);
+    if (realLast) {
+      inReplyTo = realLast;
+      references = [anchor && anchor.refs, realLast].filter(Boolean).join(' ');
+    }
+  }
   const mid = newMessageId(mailDomainFor(me));
 
   const info = db.prepare('INSERT INTO msgs (conv_id, sender, subject, body, batch, email_status, message_id, in_reply_to, refs, created_at, attach_name, reply_to_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
@@ -850,7 +892,7 @@ async function replyToConv(me, convId, body, attach, replyTo) {
     messageId: mid, inReplyTo, references,
     threadId: (anchor && anchor.gthread) || null,
   });
-  db.prepare('UPDATE msgs SET email_status = ?, gthread = ? WHERE id = ?').run(sent.ok ? 'sent' : (sent.reason || 'failed'), (sent && sent.threadId) || (anchor && anchor.gthread) || null, info.lastInsertRowid);
+  db.prepare('UPDATE msgs SET email_status = ?, gthread = ?, message_id = COALESCE(?, message_id) WHERE id = ?').run(sent.ok ? 'sent' : (sent.reason || 'failed'), (sent && sent.threadId) || (anchor && anchor.gthread) || null, (sent && sent.realId) || null, info.lastInsertRowid);
   return { id: convId, ok: true, msgId: info.lastInsertRowid, peer, subject, email_status: sent.ok ? 'sent' : (sent.reason || 'failed') };
 }
 
@@ -962,7 +1004,7 @@ app.post('/api/send', auth, async (req, res) => {
       const r = toSend[i];
       try {
         const o = await deliver(me, { to: r.email, subject: finalSubject, body, messageId: r.messageId, inReplyTo: r.inReplyTo, references: r.references, threadId: r.gthread, attach: att.attach });
-        db.prepare('UPDATE msgs SET email_status = ?, gthread = ? WHERE id = ?').run(o.ok ? 'sent' : (o.reason || 'failed'), (o && o.threadId) || r.gthread || null, r.msgId);
+        db.prepare('UPDATE msgs SET email_status = ?, gthread = ?, message_id = COALESCE(?, message_id) WHERE id = ?').run(o.ok ? 'sent' : (o.reason || 'failed'), (o && o.threadId) || r.gthread || null, (o && o.realId) || null, r.msgId);
       } catch (e) {
         db.prepare('UPDATE msgs SET email_status = ? WHERE id = ?').run('failed', r.msgId);
       }
