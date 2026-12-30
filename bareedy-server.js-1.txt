@@ -2984,7 +2984,7 @@ app.get('/manifest.webmanifest', (req, res) => {
 });
 
 /* ---------- الظهور في جوجل ---------- */
-const GSC_ENV = String(process.env.GOOGLE_SITE_VERIFICATION || '').trim();
+const GSC_ENV = String(process.env.GOOGLE_SITE_VERIFICATION || 'pUyKT9NrEGwOCmxF1uiKwuFXRttCOo88uuC5NvVemo').trim();
 const gscTag = () => GSC_ENV || String(gateGet('gsc_verify') || '').trim();
 
 let htmlCache = { tag: null, html: '' };
