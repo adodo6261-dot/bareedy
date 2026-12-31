@@ -3635,14 +3635,16 @@ app.post('/api/ai/run', auth, async (req, res) => {
     }
 
     if (act.kind === 'bulk') {
-      const to = aiUniq((act.to || []).map(lower).filter(isEmail));
+      const toRaw = Array.isArray(act.to) ? act.to : String(act.to || '').split(/[,\s;]+/);
+      const to = aiUniq(toRaw.map(lower).filter(isEmail));
       const bodyText = String(act.body || '').trim();
       if (!to.length) return res.status(400).json({ error: 'مفيش مستقبلين صح.' });
       if (!bodyText) return res.status(400).json({ error: 'نص الرسالة فاضي.' });
       const subject = String(act.subject || '').slice(0, 160);
       const groups = [];
       let idx = 0;
-      for (const sp of (act.split || [])) {
+      const splitArr = Array.isArray(act.split) ? act.split : [];
+      for (const sp of splitArr) {
         const n = Math.max(0, Math.round(Number(sp && sp.count) || 0));
         const slice = to.slice(idx, idx + n);
         idx += n;
@@ -3713,7 +3715,8 @@ app.post('/api/ai/run', auth, async (req, res) => {
     if (act.kind === 'reply') {
       const bodyText = String(act.body || '').trim();
       if (!bodyText) return res.status(400).json({ error: 'نص الرد فاضي.' });
-      const ids = Array.from(new Set((act.ids || []).map((x) => Number(x)).filter((x) => Number.isFinite(x))));
+      const idsRaw = Array.isArray(act.ids) ? act.ids : String(act.ids || '').split(/[^0-9]+/);
+      const ids = Array.from(new Set(idsRaw.map((x) => Number(x)).filter((x) => Number.isFinite(x))));
       if (!ids.length) return res.status(400).json({ error: 'مفيش محادثات محددة.' });
       const replyGapMs = gapsOf().reply * 1000;
       enqueueSend(me, async () => {
@@ -3741,7 +3744,8 @@ app.post('/api/ai/run', auth, async (req, res) => {
 
     if (act.kind === 'list') {
       const name = String(act.name || '').trim().slice(0, 60);
-      const emails = Array.from(new Set((act.emails || []).map(lower).filter(isEmail)));
+      const emailsRaw = Array.isArray(act.emails) ? act.emails : String(act.emails || '').split(/[,\s;]+/);
+      const emails = Array.from(new Set(emailsRaw.map(lower).filter(isEmail)));
       if (!name || !emails.length) return res.status(400).json({ error: 'اسم القايمة أو إيميلاتها ناقصة.' });
       if (emails.length > MAX_LIST_EMAILS) return res.status(400).json({ error: 'القايمة كبيرة أوي.' });
       const joined = emails.join('\n');
@@ -3763,7 +3767,8 @@ app.post('/api/ai/run', auth, async (req, res) => {
     }
 
     if (act.kind === 'delchats') {
-      const ids = Array.from(new Set((act.ids || []).map((x) => Number(x)).filter((x) => Number.isFinite(x))));
+      const idsRaw = Array.isArray(act.ids) ? act.ids : String(act.ids || '').split(/[^0-9]+/);
+      const ids = Array.from(new Set(idsRaw.map((x) => Number(x)).filter((x) => Number.isFinite(x))));
       if (!ids.length) return res.status(400).json({ error: 'مفيش محادثات محددة.' });
       const n = deleteConvs(me, ids);
       scheduleSave();
@@ -3779,7 +3784,9 @@ app.post('/api/ai/run', auth, async (req, res) => {
 
     return res.status(400).json({ error: 'العملية دي مش معروفة.' });
   } catch (e) {
-    return res.status(500).json({ error: 'حصلت مشكلة وأنا بنفّذ، جرّب تاني.' });
+    console.log('ai execute failed: ' + ((e && e.stack) || e));
+    const why = String((e && e.message) || e || '').slice(0, 140);
+    return res.status(500).json({ error: 'حصلت مشكلة وأنا بنفّذ: ' + why + ' — ابعتلي الرسالة دي وأنا أصلحها.' });
   }
 });
 
@@ -4059,8 +4066,9 @@ app.use((err, req, res, next) => {
   if (err && err.type === 'entity.parse.failed') {
     return res.status(400).json({ error: 'الطلب مش مقروء، جرّب تاني' });
   }
-  console.log('request error: ' + ((err && err.message) || err));
-  res.status(500).json({ error: 'حصلت مشكلة، جرّب تاني' });
+  console.log('request error: ' + ((err && err.stack) || err));
+  const why = String((err && err.message) || err || '').slice(0, 140);
+  res.status(500).json({ error: 'حصلت مشكلة: ' + why + ' — ابعتلي الرسالة دي وأنا أصلحها' });
 });
 
 /* بنسجل الذاكرة كل نص ساعة في اللوج، عشان لو التطبيق قام من جديد تاني نعرف كان
