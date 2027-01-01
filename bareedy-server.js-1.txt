@@ -2122,7 +2122,7 @@ const GEMINI_MODELS = GEMINI_MODEL_ENV ? [GEMINI_MODEL_ENV] : ['gemini-2.5-flash
 const AI_TZ = 'Africa/Cairo';
 const AI_MAX_CHARS = 2000;      /* أقصى طول رسالة واحدة في الشات */
 const AI_MAX_HISTORY = 12;      /* آخر ١٢ رسالة بس اللي بتروح للموديل */
-const AI_MAX_ROUNDS = 3;        /* دورات الموديل كحد أقصى في الطلب الواحد */
+const AI_MAX_ROUNDS = 5;        /* دورات الموديل كحد أقصى في الطلب الواحد */
 const AI_PENDING_MAX = 20;      /* أقصى عمليات مستنية تأكيد في الرام */
 const AI_PENDING_TTL = 15 * 60 * 1000;
 const aiPending = new Map();    /* id → { owner, at, action } — ذاكرة صغيرة ومحدودة */
@@ -2131,6 +2131,16 @@ const aiPending = new Map();    /* id → { owner, at, action } — ذاكرة �
 const AI_DRAFT_TTL = 60 * 60 * 1000;
 const AI_LIST_MAX = 20000;
 const aiDrafts = new Map();     /* owner → { at, emails, subject, body, accounts } */
+
+/* ذاكرة صغيرة للـAI: حقائق عن شغل المستخدم بيتعلمها وتفضل معاه (قاعدة البيانات، مش الرام) */
+db.prepare("CREATE TABLE IF NOT EXISTS ai_notes (owner TEXT NOT NULL, k TEXT NOT NULL, v TEXT NOT NULL, at TEXT, PRIMARY KEY (owner, k))").run();
+function aiNotes(me) {
+  try { return db.prepare('SELECT k, v FROM ai_notes WHERE owner = ? ORDER BY at DESC LIMIT 20').all(me); } catch (e) { return []; }
+}
+function aiNoteSet(me, k, v) {
+  db.prepare('INSERT INTO ai_notes (owner, k, v, at) VALUES (?,?,?,?) ON CONFLICT(owner, k) DO UPDATE SET v = excluded.v, at = excluded.at').run(me, k, v, now());
+  scheduleSave();
+}
 
 const geminiKey = () => GEMINI_ENV_KEY || String(gateGet('gemini_key') || '').trim();
 const aiOn = () => !!geminiKey();
@@ -2220,7 +2230,7 @@ const aiModel = () => GEMINI_MODEL_ENV || String(gateGet('gemini_model') || '').
 
 async function geminiPost(model, body, key) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) { } }, 30000);
+  const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) { } }, 20000);
   try {
     const r = await fetch(GEMINI_BASE + '/models/' + encodeURIComponent(model) + ':generateContent', {
       method: 'POST',
@@ -2397,6 +2407,21 @@ const AI_TOOLS = [{
       },
     },
     {
+      name: 'send_test',
+      description: 'يبعت نسخة تجريبية من الرسالة على إيميل المستخدم نفسه، عشان يشوف شكلها قبل ما يبعتها لناس كتير.',
+      parameters: { type: 'object', properties: { body: { type: 'string', description: 'نص الرسالة (لو مش موجود بياخد المسودة الحالية)' } } },
+    },
+    {
+      name: 'remember',
+      description: 'يحفظ حقيقة ثابتة عن شغل المستخدم عشان يفتكرها بعدين (زي اسم قايمته المعتادة، أو موضوعه الثابت، أو طريقة كتابته).',
+      parameters: { type: 'object', properties: { k: { type: 'string', description: 'اسم الحقيقة بكلمتين' }, v: { type: 'string', description: 'قيمتها' } }, required: ['k', 'v'] },
+    },
+    {
+      name: 'stop_sending',
+      description: 'اقتراح وقف الإرسال الجاري على طول (دفعة رسايل أو ردود جماعية شغالة دلوقتي).',
+      parameters: { type: 'object', properties: {} },
+    },
+    {
       name: 'cancel_scheduled',
       description: 'اقتراح إلغاء رسالة مجدولة لسه ما اتبعتتش.',
       parameters: { type: 'object', properties: { id: { type: 'string', description: 'رقم الرسالة المجدولة من read_app_state' } }, required: ['id'] },
@@ -2405,6 +2430,8 @@ const AI_TOOLS = [{
 }];
 
 /* ---------- دفعة كبيرة بتشتغل على السيرفر (بتكمل لو المستخدم قفل التطبيق) ---------- */
+/* دفعات اتعلم عليها إنها تتوقف */
+const bulkStops = new Set();
 db.prepare("CREATE TABLE IF NOT EXISTS bulk_jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, data TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT)").run();
 
 function bulkSave(j) {
@@ -2442,6 +2469,7 @@ async function bulkRun(j) {
     }
   }
   for (const g of j.groups) {
+    if (bulkStops.has(j.id)) { j.status = 'stopped'; bulkSave(j); break; }
     if (g.state === 'done' || g.state === 'skip') continue;
     const room = Math.max(0, MAX_PER_DAY - todaySent(g.email));
     if (room <= 0) { g.state = 'skip'; g.error = 'الحد اليومي خلص'; bulkSave(j); continue; }
@@ -2453,13 +2481,18 @@ async function bulkRun(j) {
     bulkSave(j);
     try {
       for (let i = 0; i < emails.length; i += MAX_PER_SEND) {
+        if (bulkStops.has(j.id)) break;
         const chunk = emails.slice(i, i + MAX_PER_SEND);
         const prepared = prepareBatch(g.email, { to: chunk, subject: j.subject, body: j.body, attach: j.attach, stamp: now() });
         queueBatch(g.email, prepared, { body: j.body, attach: j.attach });
       }
       /* بنستنى طابور الحساب يفضى قبل ما اللي بعده يبدأ */
       let guard = 0;
-      while ((sendPending.get(g.email) || 0) > 0 && guard++ < 4320) await sleep(5000);
+      while ((sendPending.get(g.email) || 0) > 0 && guard++ < 4320) {
+        if (bulkStops.has(j.id)) break;
+        await sleep(5000);
+      }
+      if (bulkStops.has(j.id)) { g.state = 'skip'; g.error = 'اتوقف'; j.status = 'stopped'; bulkSave(j); break; }
       g.state = 'done';
       g.done = emails.length;
       g.finishedAt = now();
@@ -2733,7 +2766,7 @@ function aiBulkView(me, emails, plan, subject, body, times, attach) {
   plan.forEach((p, i) => {
     const w = (times && times.windows) ? times.windows[i] : null;
     lines.push({
-      k: (plan.length > 1 ? arN(i + 1, 'الحساب الأول', 'الحساب التاني', 'الحساب ' + (i + 1), 'الحساب ' + (i + 1)) + ' — ' : '') + (p.email || me),
+      k: (plan.length > 1 ? (i === 0 ? 'الحساب الأول' : (i === 1 ? 'الحساب التاني' : 'الحساب ' + (i + 1))) + ' — ' : '') + (p.email || me),
       v: arN(p.count, 'رسالة واحدة', 'رسالتين', 'رسايل', 'رسالة') +
         (w ? ' · يبدأ ' + aiClock(w.start) + ' ويخلص ' + aiClock(w.finish) : ''),
     });
@@ -2754,8 +2787,24 @@ function aiStateFor(me) {
   const sch = db.prepare("SELECT id, at, subject, to_list, status FROM sched WHERE owner = ? AND status IN ('pending','sending') ORDER BY at ASC LIMIT 20").all(me);
   const ch = db.prepare('SELECT COUNT(*) AS n FROM convs WHERE a = ? OR b = ?').get(me, me);
   const sent = todaySent(me);
+  let jobs = [];
+  try {
+    jobs = db.prepare("SELECT id, status, data FROM bulk_jobs WHERE owner = ? AND status = 'running' ORDER BY created_at DESC LIMIT 3").all(me)
+      .map((r) => {
+        let d = {};
+        try { d = JSON.parse(r.data || '{}'); } catch (e) { d = {}; }
+        const gs = Array.isArray(d.groups) ? d.groups : [];
+        return {
+          رقم_الدفعة: r.id,
+          اجمالي: gs.reduce((n, g) => n + (g.count || 0), 0),
+          خلص_منهم: gs.reduce((n, g) => n + (g.done || 0), 0),
+          حسابات: gs.map((g) => g.email),
+        };
+      });
+  } catch (e) { jobs = []; }
   return {
     الحساب: me,
+    دفعات_شغالة_دلوقتي: jobs,
     الوقت_دلوقتي: aiToday(),
     اليوم: aiWeekday(),
     التوقيت: AI_TZ,
@@ -3142,6 +3191,56 @@ function aiPropose(me, name, args) {
     };
   }
 
+  if (name === 'send_test') {
+    const d = aiDraftGet(me) || {};
+    const bodyText = String(a.body || d.body || '').trim();
+    if (!bodyText) return { error: 'مفيش نص رسالة أبعت منه نسخة تجريبية. اسأل المستخدم عن النص.' };
+    return {
+      action: { kind: 'test', body: bodyText },
+      reply: 'هبعتلك نسخة على إيميلك تشوفها الأول.',
+      view: {
+        kind: 'test',
+        title: 'نسخة تجريبية على إيميلك',
+        lines: [{ k: 'هتتبعت لـ', v: me }],
+        body: bodyText.slice(0, 500),
+        ok: 'ابعت النسخة',
+      },
+    };
+  }
+
+  if (name === 'remember') {
+    const k = String(a.k || '').trim().slice(0, 40);
+    const v = String(a.v || '').trim().slice(0, 200);
+    if (!k || !v) return { error: 'محتاج اسم الحقيقة وقيمتها.' };
+    return {
+      action: { kind: 'remember', k, v },
+      reply: 'هحفظها وأفتكرها بعد كده.',
+      view: {
+        kind: 'remember',
+        title: 'حفظ حاجة أفتكرها',
+        lines: [{ k: k, v: v }],
+        body: 'بتتحفظ في حسابك وبتفضل بعد ما التطبيق يقفل.',
+        ok: 'احفظها',
+      },
+    };
+  }
+
+  if (name === 'stop_sending') {
+    const pending = sendPending.get(me) || 0;
+    if (!pending) return { error: 'مفيش إرسال شغال دلوقتي، فمفيش حاجة تتوقف.' };
+    return {
+      action: { kind: 'stop' },
+      reply: 'جهزتلك وقف الإرسال. أكّد وخلاص.',
+      view: {
+        kind: 'stop',
+        title: 'وقف الإرسال الجاري',
+        lines: [{ k: 'فاضل في الطابور', v: pending + ' رسالة' }],
+        body: 'الإرسال بيقف قبل الرسالة اللي بعدها، والباقي مش هيتبعت.',
+        ok: 'أوقف الإرسال',
+      },
+    };
+  }
+
   return { error: 'الأداة دي مش معروفة.' };
 }
 
@@ -3169,8 +3268,14 @@ function aiSystem(me, accounts) {
     '١١) لو المستخدم لصق ليستة إيميلات (ممكن ٥٠٠ أو أكتر) وعايز يبعتلها: الليستة محفوظة عندك في المسودة، متعيدش كتابتها ومتحاولش تعدها. اسأله سؤال واحد: «رسالة جديدة ولا الإعدادات؟».',
     '١٢) الترتيب اللي المستخدم بيمشيه بعد ما يبعت الإيميلات: (١) البرنامج بيعرض كل حساباته المربوطة ويعلّم منها اللي هيبعت منه، (٢) لكل حساب بيحدد من كام لكام (1-100، 101-200…) والبرنامج بيوري المدى والمجموع، (٣) بعدها كارت الرسالة: الموضوع والنص وصورة لو عايز، (٤) بعدها بيشوف وقت البداية ووقت الخلاص ويوافق. متطلبش الموضوع قبل ما يختار الحسابات، ومتقولهوش خطوة مش في الترتيب ده.',
     '١٣) لو المستخدم قال التقسيم بنفسه في الكلام نادي bulk_send ومعاك split أرقام بالترتيب زي "100,100,300" (لو قال «بالتساوي» اقسم عدد الإيميلات على عدد الحسابات).',
+    '١٥) الأرقام اللي بترجع من read_app_state (عدد الإيميلات، المكرر اللي اتشال، الحد المتبقي، عدد المحادثات) هي الصح. لو رقم المستخدم مختلف قوله الرقم الحقيقي والسبب في سطر واحد: مكرر اتشال، إيميل غلط، أو الحد اليومي. متأكدش رقم من دماغك.',
+    '١٦) لو أداة رجعت خطأ، اشرح السبب في سطر واحد واقترح الخطوة البديلة على طول. ممنوع ترد بـ «حصلت مشكلة» وبس.',
+    '١٧) لو المستخدم طلب حاجة البرنامج مبيعملهاش، قوله بصراحة إنها مش موجودة واقترح أقرب حاجة موجودة. متألفش إنك عملتها.',
+    '١٨) متسألش عن تفاصيل صغيرة تقدر تكمل من غيرها (زي الموضوع أو اسم القايمة). كمّل بالافتراض المعقول وقول الافتراض في سطر واحد.',
+    '١٩) سؤال واحد كحد أقصى في الرد. لو المستخدم رد بكلمة أو رقم، كمّل على طول من غير ما تسأل تاني.',
     '١٤) البرنامج بيعرض قبل التنفيذ وقت البداية ووقت الخلاص والفاصل. متقولش إنك بعتت قبل ما يدوس «أنفّذ»، ولو الدفعة كبيرة قوله إنها بتكمل لوحدها على السيرفر حتى لو قفل التطبيق.',
     '',
+    (aiNotes(me).length ? 'حاجات انت متعلمها عن شغل المستخدم (استخدمها من غير ما تسأل تاني):\n' + aiNotes(me).map((n) => '• ' + n.k + ': ' + n.v).join('\n') : ''),
     'قدرات البرنامج الحقيقية (موجودة فعلاً — ممنوع تنكرها أو تقول إنك مش بتعرفها):',
     '• يبعت رسالة واحدة لناس كتير مرة واحدة، كل واحد بيوصله شات لوحده، وينفع تقسمهم على الحسابات المربوطة وتشتغل حساب ورا حساب، وقبل التنفيذ بيظهر وقت البداية ووقت الخلاص والفاصل.',
     '• يبعت مع الرسالة صورة أو ملف مرفق — فيه خانة «صورة» جوه كارت الرسالة.',
@@ -3376,7 +3481,7 @@ app.post('/api/ai/split', auth, (req, res) => {
     aiDraftSet(me, { plan });
     return res.json({
       ok: true, needBody: true, plan,
-      reply: 'تمام، اتسجل: ' + plan.map((p) => p.email + ' (' + p.count + ')').join('، ') + '. دلوقتي الموضوع ونص الرسالة، وصورة لو عايز.',
+      reply: 'تمام، اتسجل: ' + plan.map((p) => p.email + ' (' + p.count + ')').join('، ') + '. الإجمالي ' + plan.reduce((n, p) => n + p.count, 0) + ' رسالة على ' + plan.length + ' حسابات. دلوقتي الموضوع ونص الرسالة، وصورة لو عايز.',
     });
   }
   const over = plan.filter((p) => p.count > MAX_PER_DAY);
@@ -3773,6 +3878,36 @@ app.post('/api/ai/run', auth, async (req, res) => {
       const n = deleteConvs(me, ids);
       scheduleSave();
       return res.json({ ok: true, kind: 'delchats', text: 'اتشالت ' + arN(n, 'محادثة واحدة', 'محادثتين', 'محادثات', 'محادثة') + ' من التطبيق. جيميل زي ما هو.', data: { deleted: n } });
+    }
+
+    if (act.kind === 'test') {
+      const d = aiDraftGet(me) || {};
+      const bodyText = String(act.body || d.body || '').trim();
+      if (!bodyText) return res.status(400).json({ error: 'مفيش نص رسالة.' });
+      const prepared = prepareBatch(me, { to: [me], subject: String(d.subject || act.subject || ''), body: bodyText, stamp: now() });
+      queueBatch(me, prepared, { body: bodyText, attach: null });
+      scheduleSave();
+      return res.json({ ok: true, kind: 'test', text: 'بعتلك نسخة على إيميلك (' + me + ') تشوفها قبل الدفعة.' });
+    }
+
+    if (act.kind === 'remember') {
+      const k = String(act.k || '').trim().slice(0, 40);
+      const v = String(act.v || '').trim().slice(0, 200);
+      if (!k || !v) return res.status(400).json({ error: 'محتاج اسم الحقيقة وقيمتها.' });
+      aiNoteSet(me, k, v);
+      return res.json({ ok: true, kind: 'remember', text: 'حفظتها: ' + k + ' — ' + v });
+    }
+
+    if (act.kind === 'stop') {
+      const pending = sendPending.get(me) || 0;
+      sendStop.set(me, true);
+      sendPending.set(me, 0);
+      try {
+        const rows = db.prepare("SELECT id FROM bulk_jobs WHERE owner = ? AND status = 'running'").all(me);
+        for (const r of rows) bulkStops.add(r.id);
+      } catch (e) { }
+      scheduleSave();
+      return res.json({ ok: true, kind: 'stop', text: 'تمام، وقفت الإرسال' + (pending ? ' — اتلغى ' + pending + ' رسالة' : '') + '.' });
     }
 
     if (act.kind === 'cancel') {
