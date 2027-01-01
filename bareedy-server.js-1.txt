@@ -641,6 +641,8 @@ function getTransporter() {
    في الذاكرة لكل صورة. ٨ ميجا سقف آمن وبيوفر ذاكرة كبيرة على الاستضافة المجانية. */
 const MAX_ATTACH_BYTES = 4 * 1024 * 1024;
 function parseAttach(raw) {
+  /* لو جاي مرفق جاهز (من مسودة أو عملية مستنية تأكيد) بنستخدمه زي ما هو */
+  if (raw && Buffer.isBuffer(raw.buf)) return { ok: true, attach: raw };
   if (!raw || !raw.data) return { ok: true, attach: null };
   const m = /^data:([\w/+.-]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(String(raw.data));
   if (!m) return { ok: false, error: 'الصورة مش مقروءة، جرب تختارها تاني' };
@@ -2212,7 +2214,7 @@ function aiRankModel(raw) {
   if (!/gemini/i.test(n)) return -1;
   let s = 100;
   if (/flash/i.test(n)) s -= 45;
-  if (/lite/i.test(n)) s -= 4;
+  if (/lite/i.test(n)) s += 30;
   if (/2\.5/.test(n)) s -= 18;
   if (/2\.0/.test(n)) s -= 8;
   if (/exp|preview|thinking|001|002|latest/i.test(n)) s += 14;
@@ -2459,6 +2461,8 @@ function bulkView(j) {
 }
 async function bulkRun(j) {
   j.status = 'running';
+  /* لو السيرفر قام من جديد، الصورة المرفقة بتضيع من الـJSON — بنشيلها بدل ما الإرسال يقع */
+  if (j.attach && !Buffer.isBuffer(j.attach.buf)) j.attach = null;
   bulkSave(j);
   /* لو الدفعة مجدولة: بنستنى الميعاد (ولو السيرفر قام تاني بيكمل من نفس المكان) */
   if (j.startAt) {
@@ -3273,6 +3277,8 @@ function aiSystem(me, accounts) {
     '١٧) لو المستخدم طلب حاجة البرنامج مبيعملهاش، قوله بصراحة إنها مش موجودة واقترح أقرب حاجة موجودة. متألفش إنك عملتها.',
     '١٨) متسألش عن تفاصيل صغيرة تقدر تكمل من غيرها (زي الموضوع أو اسم القايمة). كمّل بالافتراض المعقول وقول الافتراض في سطر واحد.',
     '١٩) سؤال واحد كحد أقصى في الرد. لو المستخدم رد بكلمة أو رقم، كمّل على طول من غير ما تسأل تاني.',
+    '٢٠) خلي الرد سطرين بالكتير. لو محتاج قرار من المستخدم، اكتب سطر واحد بس وسيب الاختيارات تظهر كأزرار تحت الرسالة — متكتبش الاختيارات في نص الرسالة.',
+    '٢١) المستخدم بيشتغل شغل حقيقي ووقته ضيق: متشرحش، متبررش، ومتعيدش كلامه. قول اللي هتعمله في سطر.',
     '١٤) البرنامج بيعرض قبل التنفيذ وقت البداية ووقت الخلاص والفاصل. متقولش إنك بعتت قبل ما يدوس «أنفّذ»، ولو الدفعة كبيرة قوله إنها بتكمل لوحدها على السيرفر حتى لو قفل التطبيق.',
     '',
     (aiNotes(me).length ? 'حاجات انت متعلمها عن شغل المستخدم (استخدمها من غير ما تسأل تاني):\n' + aiNotes(me).map((n) => '• ' + n.k + ': ' + n.v).join('\n') : ''),
@@ -3302,11 +3308,17 @@ function aiOptions(me, text) {
   const t = String(text || '');
   const out = [];
   const add = (label, send) => {
-    if (out.length >= 8) return;
+    if (out.length >= 4) return;
     if (out.some((o) => o.send === send)) return;
     out.push({ label, send });
   };
+  /* لو فيه دفعة شغالة: أهم اختيار هو وقفها */
+  try {
+    const run = db.prepare("SELECT id FROM bulk_jobs WHERE owner = ? AND status = 'running' LIMIT 1").get(me);
+    if (run) add('وقف الإرسال الجاري', 'وقف الإرسال');
+  } catch (e) { }
   const dr = aiDraftGet(me);
+  if (dr && dr.body) add('ابعتلي نسخة تجريبية', 'ابعتلي نسخة تجريبية على إيميلي');
   if (dr && dr.emails.length) {
     if (!dr.body) {
       add('رسالة جديدة', 'رسالة جديدة');
@@ -3664,7 +3676,7 @@ app.post('/api/ai/chat', auth, async (req, res) => {
     systemInstruction: { parts: [{ text: aiSystem(me, accounts) }] },
     contents: hist,
     tools: AI_TOOLS,
-    generationConfig: { temperature: 0.35, maxOutputTokens: 1024 },
+    generationConfig: { temperature: 0.2, maxOutputTokens: 1024 },
   };
   if (GEMINI_MODELS[0].indexOf('gemini-2.5') === 0) body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
 
