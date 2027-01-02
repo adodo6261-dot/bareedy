@@ -37,12 +37,15 @@ const sendPending = new Map();
 const sendStop = new Map();
 function pendingAdd(email, n) { sendPending.set(email, Math.max(0, (sendPending.get(email) || 0) + n)); }
 function enqueueSend(email, task) {
-  const prev = sendQueues.get(email) || Promise.resolve();
+  /* طابور واحد للبرنامج كله: مفيش إيميلين بيبعتوا في نفس اللحظة —
+     التاني بيستنى الأول يخلص خالص، سواء الإرسال من الشات الذكي أو بإيده. */
+  const key = '*';
+  const prev = sendQueues.get(key) || Promise.resolve();
   const run = prev.then(() => task()).catch(() => {});
-  sendQueues.set(email, run);
+  sendQueues.set(key, run);
   run.then(() => {
-    if (sendQueues.get(email) === run) {
-      sendQueues.delete(email);
+    if (sendQueues.get(key) === run) {
+      sendQueues.delete(key);
       /* الدفعة خلصت: بنعمل نسخة مضمونة واحدة بدل ما نفضل نرفع وسط الإرسال */
       if (sendQueues.size === 0) saveNow(true);
     }
@@ -1633,10 +1636,12 @@ app.post('/api/reply-many', auth, async (req, res) => {
   /* الردود بتطلع واحدة ورا التانية بفاصل ٥ ثواني، في الخلفية، مهما كان العدد.
      وبتدخل نفس طابور الإرسال عشان متشتغلش مع دفعة رسايل في نفس الوقت. */
   const replyGapMs = gapsOf().reply * 1000;
+  pendingAdd(me, ids.length);
   enqueueSend(me, async () => {
     for (let i = 0; i < ids.length; i++) {
       if (sendStop.get(me)) { sendStop.delete(me); pendingAdd(me, -(ids.length - i)); break; }
       try { await replyToConv(me, ids[i], body, a.attach); } catch (e) { }
+      pendingAdd(me, -1);
       scheduleSave();
       await sleep(replyGapMs);
     }
@@ -1750,7 +1755,7 @@ app.post('/api/chats/delete-all', auth, async (req, res) => {
    اللي الطابور محتاجها. الدالة دي مشتركة بين الإرسال الفوري والمجدول. */
 function prepareBatch(me, { to, subject, body, attach, stamp, groupId }) {
   const batch = String(groupId || '').trim() || crypto.randomBytes(8).toString('hex');
-  const finalSubject = subject || 'رسالة جديدة';
+  const finalSubject = subject || '';
   const results = [];
   const upsert = db.prepare('INSERT INTO convs (a, b, created_at, last_at) VALUES (?,?,?,?) ON CONFLICT(a,b) DO UPDATE SET last_at = excluded.last_at');
   const findConv = db.prepare('SELECT id FROM convs WHERE a = ? AND b = ?');
@@ -1764,13 +1769,15 @@ function prepareBatch(me, { to, subject, body, attach, stamp, groupId }) {
     /* لو بعتنا لنفس الشخص قبل كده بنفس الموضوع، بنكمل نفس سلسلة الإيميل
        عشان الرسالة الجديدة تنزل تحت القديمة في شات واحد عنده. */
     const prev = db.prepare('SELECT subject, message_id, refs, gthread FROM msgs WHERE conv_id = ? ORDER BY id DESC LIMIT 1').get(conv.id);
-    const sameSubject = !!(prev && String(prev.subject || '').trim().toLowerCase() === finalSubject.trim().toLowerCase());
+    /* من غير موضوع: بنكمل نفس موضوع المحادثة القديمة، فالرسالة تنزل رد تحتها ومتتحسبش من الحد */
+    const useSubject = finalSubject || (prev && prev.subject) || 'رسالة جديدة';
+    const sameSubject = !!(prev && String(prev.subject || '').trim().toLowerCase() === String(useSubject).trim().toLowerCase());
     const inReplyTo = sameSubject ? (prev.message_id || null) : null;
     const references = sameSubject ? ([prev.refs, prev.message_id].filter(Boolean).join(' ') || null) : null;
     const mid = newMessageId(mailDomainFor(me));
-    const info = insertMsg.run(conv.id, me, finalSubject, body, batch, 'pending', mid, inReplyTo, references, stamp, attach ? attach.name : null);
+    const info = insertMsg.run(conv.id, me, useSubject, body, batch, 'pending', mid, inReplyTo, references, stamp, attach ? attach.name : null);
     logSent(me, stamp);
-    results.push({ email: peer, ok: true, msgId: info.lastInsertRowid, convId: conv.id, messageId: mid, inReplyTo, references, gthread: sameSubject ? (prev.gthread || null) : null });
+    results.push({ email: peer, ok: true, msgId: info.lastInsertRowid, convId: conv.id, messageId: mid, inReplyTo, references, subject: useSubject, gthread: sameSubject ? (prev.gthread || null) : null });
   }
   return { batch, finalSubject, results };
 }
@@ -1785,7 +1792,7 @@ function queueBatch(me, prepared, { body, attach }) {
       if (sendStop.get(me)) { sendStop.delete(me); pendingAdd(me, -(toSend.length - i)); break; }
       const r = toSend[i];
       try {
-        const o = await deliver(me, { to: r.email, subject: prepared.finalSubject, body, messageId: r.messageId, inReplyTo: r.inReplyTo, references: r.references, threadId: r.gthread, attach });
+        const o = await deliver(me, { to: r.email, subject: r.subject || prepared.finalSubject, body, messageId: r.messageId, inReplyTo: r.inReplyTo, references: r.references, threadId: r.gthread, attach });
         db.prepare('UPDATE msgs SET email_status = ?, gthread = ?, message_id = COALESCE(?, message_id) WHERE id = ?').run(o.ok ? 'sent' : (o.reason || 'failed'), (o && o.threadId) || r.gthread || null, (o && o.realId) || null, r.msgId);
       } catch (e) {
         db.prepare('UPDATE msgs SET email_status = ? WHERE id = ?').run('failed', r.msgId);
@@ -3692,7 +3699,7 @@ app.get('/api/summary', auth, (req, res) => {
   const from = start.toISOString();
   let out = 0, inb = 0, pend = 0;
   try {
-    out = (db.prepare("SELECT COUNT(*) AS n FROM msgs WHERE sender = ? AND created_at >= ?").get(me, from) || {}).n || 0;
+    out = (db.prepare("SELECT COUNT(*) AS n FROM msgs WHERE sender = ? AND created_at >= ? AND in_reply_to IS NULL AND reply_to_id IS NULL").get(me, from) || {}).n || 0;
     inb = (db.prepare("SELECT COUNT(*) AS n FROM msgs WHERE sender <> ? AND created_at >= ?").get(me, from) || {}).n || 0;
     pend = (db.prepare("SELECT COUNT(*) AS n FROM sched WHERE owner = ? AND status = 'pending'").get(me) || {}).n || 0;
   } catch (e) { }
